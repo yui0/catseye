@@ -3930,29 +3930,77 @@ static inline int cats_ptq1_0_r2_pack(cats_ptq1_0_r2 *r, const uint8_t *src, siz
 }
 static inline void cats_ptq1_0_r2_free(cats_ptq1_0_r2 *r) { (free)(r->w); (free)(r->d); memset(r, 0, sizeof *r); }
 
+// Activations for the r2 kernels: int8 with ONE scale per 128 values (the Q8_0 of 4 x 32 has one per 32). With the Hadamard
+// rotation the inputs are close to Gaussian, so the coarser scale costs very little accuracy, but it lets the kernel add the
+// products of all four planes in integers and convert / scale only once per 128 weights (about 1.5x fewer instructions).
+//   q[t * n + i] : int8, s[t * nb + b] : float scale, sm[t * nb + b] : int32 sum of the 128 int8 values (for the "- 1" offset)
+static inline void cats_q8_128_quantize_scalar(int8_t *q, float *s, int32_t *sm, const float *x, int n)
+{
+	for (int b = 0; b < n / CATS_PTQ1_0_BLOCK; b++, x += CATS_PTQ1_0_BLOCK, q += CATS_PTQ1_0_BLOCK) {
+		float mx = 0;
+		for (int i = 0; i < 128; i++) mx = fmaxf(mx, fabsf(x[i]));
+		const float id = mx != 0.0f ? 127.0f / mx : 0.0f;
+		int32_t t = 0;
+		for (int i = 0; i < 128; i++) { const int v = (int)lrintf(x[i] * id); q[i] = (int8_t)v; t += v; }
+		s[b] = mx / 127.0f; sm[b] = t;
+	}
+}
+#if CATS_SIMD_X86
+CATS_AVX_FN static void cats_q8_128_quantize_avx(int8_t *q, float *s, int32_t *sm, const float *x, int n)
+{
+	const __m256 signBit = _mm256_set1_ps(-0.0f);
+	const __m128i one16 = _mm_set1_epi16(1);
+	for (int b = 0; b < n / CATS_PTQ1_0_BLOCK; b++, x += CATS_PTQ1_0_BLOCK, q += CATS_PTQ1_0_BLOCK) {
+		__m256 v[16], m = _mm256_setzero_ps();
+		for (int i = 0; i < 16; i++) { v[i] = _mm256_loadu_ps(x + 8 * i); m = _mm256_max_ps(m, _mm256_andnot_ps(signBit, v[i])); }
+		__m128 m4 = _mm_max_ps(_mm256_extractf128_ps(m, 1), _mm256_castps256_ps128(m));
+		m4 = _mm_max_ps(m4, _mm_movehl_ps(m4, m4));
+		m4 = _mm_max_ss(m4, _mm_movehdup_ps(m4));
+		const float mx = _mm_cvtss_f32(m4);
+		const __m256 mul = _mm256_set1_ps(mx != 0.0f ? 127.0f / mx : 0.0f);
+		__m128i acc = _mm_setzero_si128();
+		for (int i = 0; i < 16; i += 4) {
+			const __m256i i0 = _mm256_cvtps_epi32(_mm256_mul_ps(v[i], mul)), i1 = _mm256_cvtps_epi32(_mm256_mul_ps(v[i + 1], mul));
+			const __m256i i2 = _mm256_cvtps_epi32(_mm256_mul_ps(v[i + 2], mul)), i3 = _mm256_cvtps_epi32(_mm256_mul_ps(v[i + 3], mul));
+			const __m128i n0 = _mm_packs_epi32(_mm256_castsi256_si128(i0), _mm256_extractf128_si256(i0, 1));
+			const __m128i n1 = _mm_packs_epi32(_mm256_castsi256_si128(i1), _mm256_extractf128_si256(i1, 1));
+			const __m128i n2 = _mm_packs_epi32(_mm256_castsi256_si128(i2), _mm256_extractf128_si256(i2, 1));
+			const __m128i n3 = _mm_packs_epi32(_mm256_castsi256_si128(i3), _mm256_extractf128_si256(i3, 1));
+			_mm_storeu_si128((__m128i*)(q + 8 * i), _mm_packs_epi16(n0, n1));
+			_mm_storeu_si128((__m128i*)(q + 8 * i + 16), _mm_packs_epi16(n2, n3));
+			acc = _mm_add_epi32(acc, _mm_add_epi32(_mm_madd_epi16(n0, one16), _mm_add_epi32(_mm_madd_epi16(n1, one16), _mm_add_epi32(_mm_madd_epi16(n2, one16), _mm_madd_epi16(n3, one16)))));
+		}
+		acc = _mm_add_epi32(acc, _mm_shuffle_epi32(acc, 0x4e));
+		acc = _mm_add_epi32(acc, _mm_shuffle_epi32(acc, 0xb1));
+		s[b] = mx / 127.0f; sm[b] = _mm_cvtsi128_si32(acc);
+	}
+}
+#endif
+static inline void cats_q8_128_quantize(int8_t *q, float *s, int32_t *sm, const float *x, int n)
+{
+#if CATS_SIMD_X86
+	if (cats_cpu_simd_level() >= 1) { cats_q8_128_quantize_avx(q, s, sm, x, n); return; }
+#endif
+	cats_q8_128_quantize_scalar(q, s, sm, x, n);
+}
+
 #define CATS_R2_TT	4	// tokens handled together per weight row
-typedef struct { float *out; const cats_ptq1_0_r2 *r; const int8_t *xq; const float *corr; size_t nt; } cats_r2_ctx;
+typedef struct { float *out; const cats_ptq1_0_r2 *r; const int8_t *q; const float *s; const int32_t *sm; size_t nt; } cats_r2_ctx;
 // scalar reference (also the fallback)
 static void cats_r2_body_scalar(void *vc, long lo, long hi)
 {
 	const cats_r2_ctx *c = (const cats_r2_ctx*)vc;
-	const size_t nb = c->r->cols / CATS_PTQ1_0_BLOCK, arow = cats_q8_0_row_bytes(c->r->cols);
+	const size_t nb = c->r->cols / CATS_PTQ1_0_BLOCK;
 	for (long r = lo; r < hi; r++) {
 		const uint8_t *w = c->r->w + (size_t)r * nb * 32;
 		const float *d = c->r->d + (size_t)r * nb;
 		for (size_t t = 0; t < c->nt; t++) {
-			const int8_t *y = c->xq + t * arow;
+			const int8_t *y = c->q + t * c->r->cols;
 			float tot = 0;
-			for (size_t b = 0; b < nb; b++) {
-				float f = 0;
-				for (int k = 0; k < 4; k++, y += CATS_Q8_0_BYTES) {
-					int32_t s = 0;
-					float ds;
-					for (int i = 0; i < 32; i++) s += (int32_t)((w[b * 32 + i] >> (2 * k)) & 3) * y[i];
-					memcpy(&ds, y + 32, 4);
-					f += (float)s * ds;
-				}
-				tot += d[b] * (f - c->corr[t * nb + b]);
+			for (size_t b = 0; b < nb; b++, y += CATS_PTQ1_0_BLOCK) {
+				int32_t s = -c->sm[t * nb + b];
+				for (int k = 0; k < 4; k++) for (int i = 0; i < 32; i++) s += (int32_t)((w[b * 32 + i] >> (2 * k)) & 3) * y[32 * k + i];
+				tot += d[b] * c->s[t * nb + b] * (float)s;
 			}
 			c->out[t * c->r->rows + r] = tot;
 		}
@@ -3961,80 +4009,65 @@ static void cats_r2_body_scalar(void *vc, long lo, long hi)
 #if CATS_SIMD_X86
 CATS_AVX_FN __attribute__((always_inline)) static inline void cats_r2_tile_avx(const cats_r2_ctx *c, long lo, long hi, size_t t0, const int NU)
 {
-	const size_t nb = c->r->cols / CATS_PTQ1_0_BLOCK, arow = cats_q8_0_row_bytes(c->r->cols);
+	const size_t nb = c->r->cols / CATS_PTQ1_0_BLOCK;
 	const __m128i m3 = _mm_set1_epi8(3), one16 = _mm_set1_epi16(1);
+	size_t tk[CATS_R2_TT];
+	for (int u = 0; u < NU; u++) tk[u] = t0 + u < c->nt ? t0 + u : c->nt - 1;
 	for (long r = lo; r < hi; r++) {
 		const uint8_t *w = c->r->w + (size_t)r * nb * 32;
 		const float *d = c->r->d + (size_t)r * nb;
-		{
-			const int8_t *y[CATS_R2_TT];
-			__m128 tot[CATS_R2_TT];
-			float corr[CATS_R2_TT];
-			for (int u = 0; u < NU; u++) { y[u] = c->xq + (t0 + u < c->nt ? t0 + u : c->nt - 1) * arow; tot[u] = _mm_setzero_ps(); corr[u] = 0; }
-			for (size_t b = 0; b < nb; b++) {
-				const __m128i B0 = _mm_loadu_si128((const __m128i*)(w + b * 32)), B1 = _mm_loadu_si128((const __m128i*)(w + b * 32 + 16));
-				const __m128i lo0 = _mm_and_si128(B0, m3), hi0 = _mm_and_si128(B1, m3);
-				const __m128i lo1 = _mm_and_si128(_mm_srli_epi16(B0, 2), m3), hi1 = _mm_and_si128(_mm_srli_epi16(B1, 2), m3);
-				const __m128i lo2 = _mm_and_si128(_mm_srli_epi16(B0, 4), m3), hi2 = _mm_and_si128(_mm_srli_epi16(B1, 4), m3);
-				const __m128i lo3 = _mm_and_si128(_mm_srli_epi16(B0, 6), m3), hi3 = _mm_and_si128(_mm_srli_epi16(B1, 6), m3);
-				const __m128 db = _mm_set1_ps(d[b]);
-				for (int u = 0; u < NU; u++) {
-					const int8_t *yb = y[u] + b * 4 * CATS_Q8_0_BYTES;
-					__m128i s = _mm_madd_epi16(_mm_add_epi16(_mm_maddubs_epi16(lo0, _mm_loadu_si128((const __m128i*)yb)), _mm_maddubs_epi16(hi0, _mm_loadu_si128((const __m128i*)(yb + 16)))), one16);
-					__m128 f = _mm_mul_ps(_mm_cvtepi32_ps(s), _mm_broadcast_ss((const float*)(yb + 32)));
-					yb += CATS_Q8_0_BYTES;
-					s = _mm_madd_epi16(_mm_add_epi16(_mm_maddubs_epi16(lo1, _mm_loadu_si128((const __m128i*)yb)), _mm_maddubs_epi16(hi1, _mm_loadu_si128((const __m128i*)(yb + 16)))), one16);
-					f = _mm_add_ps(f, _mm_mul_ps(_mm_cvtepi32_ps(s), _mm_broadcast_ss((const float*)(yb + 32))));
-					yb += CATS_Q8_0_BYTES;
-					s = _mm_madd_epi16(_mm_add_epi16(_mm_maddubs_epi16(lo2, _mm_loadu_si128((const __m128i*)yb)), _mm_maddubs_epi16(hi2, _mm_loadu_si128((const __m128i*)(yb + 16)))), one16);
-					f = _mm_add_ps(f, _mm_mul_ps(_mm_cvtepi32_ps(s), _mm_broadcast_ss((const float*)(yb + 32))));
-					yb += CATS_Q8_0_BYTES;
-					s = _mm_madd_epi16(_mm_add_epi16(_mm_maddubs_epi16(lo3, _mm_loadu_si128((const __m128i*)yb)), _mm_maddubs_epi16(hi3, _mm_loadu_si128((const __m128i*)(yb + 16)))), one16);
-					f = _mm_add_ps(f, _mm_mul_ps(_mm_cvtepi32_ps(s), _mm_broadcast_ss((const float*)(yb + 32))));
-					tot[u] = _mm_add_ps(tot[u], _mm_mul_ps(f, db));
-					corr[u] += d[b] * c->corr[(t0 + u < c->nt ? t0 + u : c->nt - 1) * nb + b];
-				}
+		__m128 tot[CATS_R2_TT];
+		for (int u = 0; u < NU; u++) tot[u] = _mm_setzero_ps();
+		for (size_t b = 0; b < nb; b++) {
+			const __m128i B0 = _mm_loadu_si128((const __m128i*)(w + b * 32)), B1 = _mm_loadu_si128((const __m128i*)(w + b * 32 + 16));
+			const __m128i lo0 = _mm_and_si128(B0, m3), hi0 = _mm_and_si128(B1, m3);
+			const __m128i lo1 = _mm_and_si128(_mm_srli_epi16(B0, 2), m3), hi1 = _mm_and_si128(_mm_srli_epi16(B1, 2), m3);
+			const __m128i lo2 = _mm_and_si128(_mm_srli_epi16(B0, 4), m3), hi2 = _mm_and_si128(_mm_srli_epi16(B1, 4), m3);
+			const __m128i lo3 = _mm_and_si128(_mm_srli_epi16(B0, 6), m3), hi3 = _mm_and_si128(_mm_srli_epi16(B1, 6), m3);
+			const float db = d[b];
+			for (int u = 0; u < NU; u++) {
+				const int8_t *yb = c->q + tk[u] * c->r->cols + b * CATS_PTQ1_0_BLOCK;
+				// each int16 lane: at most 8 sums of 2 products 2 * 127 each = 4064, no overflow
+				__m128i a = _mm_add_epi16(_mm_maddubs_epi16(lo0, _mm_loadu_si128((const __m128i*)yb)), _mm_maddubs_epi16(hi0, _mm_loadu_si128((const __m128i*)(yb + 16))));
+				a = _mm_add_epi16(a, _mm_add_epi16(_mm_maddubs_epi16(lo1, _mm_loadu_si128((const __m128i*)(yb + 32))), _mm_maddubs_epi16(hi1, _mm_loadu_si128((const __m128i*)(yb + 48)))));
+				a = _mm_add_epi16(a, _mm_add_epi16(_mm_maddubs_epi16(lo2, _mm_loadu_si128((const __m128i*)(yb + 64))), _mm_maddubs_epi16(hi2, _mm_loadu_si128((const __m128i*)(yb + 80)))));
+				a = _mm_add_epi16(a, _mm_add_epi16(_mm_maddubs_epi16(lo3, _mm_loadu_si128((const __m128i*)(yb + 96))), _mm_maddubs_epi16(hi3, _mm_loadu_si128((const __m128i*)(yb + 112)))));
+				const __m128i s = _mm_sub_epi32(_mm_madd_epi16(a, one16), _mm_cvtsi32_si128(c->sm[tk[u] * nb + b]));
+				tot[u] = _mm_add_ps(tot[u], _mm_mul_ps(_mm_cvtepi32_ps(s), _mm_set1_ps(db * c->s[tk[u] * nb + b])));
 			}
-			for (int u = 0; u < NU && t0 + u < c->nt; u++) {
-				__m128 a = _mm_add_ps(tot[u], _mm_movehl_ps(tot[u], tot[u]));
-				a = _mm_add_ss(a, _mm_movehdup_ps(a));
-				c->out[(t0 + u) * c->r->rows + r] = _mm_cvtss_f32(a) - corr[u];
-			}
+		}
+		for (int u = 0; u < NU && t0 + u < c->nt; u++) {
+			__m128 a = _mm_add_ps(tot[u], _mm_movehl_ps(tot[u], tot[u]));
+			a = _mm_add_ss(a, _mm_movehdup_ps(a));
+			c->out[(t0 + u) * c->r->rows + r] = _mm_cvtss_f32(a);
 		}
 	}
 }
 CATS_AVX2_FN __attribute__((always_inline)) static inline void cats_r2_tile_avx2(const cats_r2_ctx *c, long lo, long hi, size_t t0, const int NU)
 {
-	const size_t nb = c->r->cols / CATS_PTQ1_0_BLOCK, arow = cats_q8_0_row_bytes(c->r->cols);
+	const size_t nb = c->r->cols / CATS_PTQ1_0_BLOCK;
 	const __m256i m3 = _mm256_set1_epi8(3), one16 = _mm256_set1_epi16(1);
+	size_t tk[CATS_R2_TT];
+	for (int u = 0; u < NU; u++) tk[u] = t0 + u < c->nt ? t0 + u : c->nt - 1;
 	for (long r = lo; r < hi; r++) {
 		const uint8_t *w = c->r->w + (size_t)r * nb * 32;
 		const float *d = c->r->d + (size_t)r * nb;
-		{
-			const int8_t *y[CATS_R2_TT];
-			__m256 tot[CATS_R2_TT];
-			float corr[CATS_R2_TT];
-			for (int u = 0; u < NU; u++) { y[u] = c->xq + (t0 + u < c->nt ? t0 + u : c->nt - 1) * arow; tot[u] = _mm256_setzero_ps(); corr[u] = 0; }
-			for (size_t b = 0; b < nb; b++) {
-				const __m256i B = _mm256_loadu_si256((const __m256i*)(w + b * 32));
-				const __m256i u0 = _mm256_and_si256(B, m3), u1 = _mm256_and_si256(_mm256_srli_epi16(B, 2), m3);
-				const __m256i u2 = _mm256_and_si256(_mm256_srli_epi16(B, 4), m3), u3 = _mm256_and_si256(_mm256_srli_epi16(B, 6), m3);
-				const __m256 db = _mm256_set1_ps(d[b]);
-				for (int u = 0; u < NU; u++) {
-					const int8_t *yb = y[u] + b * 4 * CATS_Q8_0_BYTES;
-					__m256 f = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(u0, _mm256_loadu_si256((const __m256i*)yb)), one16)), _mm256_broadcast_ss((const float*)(yb + 32)));
-					yb += CATS_Q8_0_BYTES;
-					f = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(u1, _mm256_loadu_si256((const __m256i*)yb)), one16)), _mm256_broadcast_ss((const float*)(yb + 32)), f);
-					yb += CATS_Q8_0_BYTES;
-					f = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(u2, _mm256_loadu_si256((const __m256i*)yb)), one16)), _mm256_broadcast_ss((const float*)(yb + 32)), f);
-					yb += CATS_Q8_0_BYTES;
-					f = _mm256_fmadd_ps(_mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_maddubs_epi16(u3, _mm256_loadu_si256((const __m256i*)yb)), one16)), _mm256_broadcast_ss((const float*)(yb + 32)), f);
-					tot[u] = _mm256_fmadd_ps(f, db, tot[u]);
-					corr[u] += d[b] * c->corr[(t0 + u < c->nt ? t0 + u : c->nt - 1) * nb + b];
-				}
+		__m256 tot[CATS_R2_TT];
+		for (int u = 0; u < NU; u++) tot[u] = _mm256_setzero_ps();
+		for (size_t b = 0; b < nb; b++) {
+			const __m256i B = _mm256_loadu_si256((const __m256i*)(w + b * 32));
+			const __m256i u0 = _mm256_and_si256(B, m3), u1 = _mm256_and_si256(_mm256_srli_epi16(B, 2), m3);
+			const __m256i u2 = _mm256_and_si256(_mm256_srli_epi16(B, 4), m3), u3 = _mm256_and_si256(_mm256_srli_epi16(B, 6), m3);
+			const float db = d[b];
+			for (int u = 0; u < NU; u++) {
+				const int8_t *yb = c->q + tk[u] * c->r->cols + b * CATS_PTQ1_0_BLOCK;
+				__m256i a = _mm256_add_epi16(_mm256_maddubs_epi16(u0, _mm256_loadu_si256((const __m256i*)yb)), _mm256_maddubs_epi16(u1, _mm256_loadu_si256((const __m256i*)(yb + 32))));
+				a = _mm256_add_epi16(a, _mm256_add_epi16(_mm256_maddubs_epi16(u2, _mm256_loadu_si256((const __m256i*)(yb + 64))), _mm256_maddubs_epi16(u3, _mm256_loadu_si256((const __m256i*)(yb + 96)))));
+				const __m256i s = _mm256_sub_epi32(_mm256_madd_epi16(a, one16), _mm256_setr_epi32(c->sm[tk[u] * nb + b], 0, 0, 0, 0, 0, 0, 0));
+				tot[u] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(s), _mm256_set1_ps(db * c->s[tk[u] * nb + b]), tot[u]);
 			}
-			for (int u = 0; u < NU && t0 + u < c->nt; u++) c->out[(t0 + u) * c->r->rows + r] = cats_hsum_ps(tot[u]) - corr[u];
 		}
+		for (int u = 0; u < NU && t0 + u < c->nt; u++) c->out[(t0 + u) * c->r->rows + r] = cats_hsum_ps(tot[u]);
 	}
 }
 CATS_AVX_FN static void cats_r2_body_avx(void *vc, long lo, long hi)
@@ -4054,33 +4087,17 @@ CATS_AVX2_FN static void cats_r2_body_avx2(void *vc, long lo, long hi)
 	if (t0 < c->nt) cats_r2_tile_avx2(c, lo, hi, t0, 1);
 }
 #endif
-// out[t * rows + r] = W[r] . x[t] with W repacked (cats_ptq1_0_r2_pack) and x as Q8_0 rows (cats_q8_0_quantize)
-static inline void cats_matmul_r2_q8_0(float *out, const cats_ptq1_0_r2 *r, const int8_t *xq, size_t nt)
+// out[t * rows + r] = W[r] . x[t] with W repacked (cats_ptq1_0_r2_pack) and x quantized by cats_q8_128_quantize
+static inline void cats_matmul_r2(float *out, const cats_ptq1_0_r2 *r, const int8_t *q, const float *s, const int32_t *sm, size_t nt)
 {
 	if (!nt || !r->rows) return;
-	const size_t nb = r->cols / CATS_PTQ1_0_BLOCK, arow = cats_q8_0_row_bytes(r->cols);
-	float *corr = (float*)(malloc)(nt * nb * sizeof(float));	// per token and 128-block: sum over its 4 Q8_0 blocks of scale * sum(y)
-	if (!corr) return;
-	for (size_t t = 0; t < nt; t++) for (size_t b = 0; b < nb; b++) {
-		const int8_t *y = xq + t * arow + b * 4 * CATS_Q8_0_BYTES;
-		float acc = 0;
-		for (int k = 0; k < 4; k++, y += CATS_Q8_0_BYTES) {
-			int32_t s = 0;
-			float ds;
-			for (int i = 0; i < 32; i++) s += y[i];
-			memcpy(&ds, y + 32, 4);
-			acc += ds * (float)s;
-		}
-		corr[t * nb + b] = acc;
-	}
-	cats_r2_ctx c = { out, r, xq, corr, nt };
+	cats_r2_ctx c = { out, r, q, s, sm, nt };
 	cats_pf_fn fn = cats_r2_body_scalar;
 #if CATS_SIMD_X86
 	if (cats_cpu_simd_level() >= 2) fn = cats_r2_body_avx2;
 	else if (cats_cpu_simd_level() >= 1) fn = cats_r2_body_avx;
 #endif
 	cats_pfor((long)r->rows, 16, fn, &c);
-	(free)(corr);
 }
 
 // ---- Walsh-Hadamard transform (Sylvester order), orthonormal: H = H^T = H^-1, entries +-1/sqrt(n) ----
@@ -4877,7 +4894,7 @@ static inline void cats_rope_block(float *x, const float *cs, const float *sn, u
 #ifndef CATS_ATT_ROWS
 #define CATS_ATT_ROWS	64
 #endif
-typedef struct { float *out; const float *qp, *kp, *vt; size_t t; unsigned nq, hd; size_t nb; unsigned group; float scale; size_t window, qs; int fail; } cats_att_ctx;
+typedef struct { float *out; const float *qp, *kp, *vt; size_t t; unsigned nq, hd; size_t nb; unsigned group; float scale; size_t window, qs; int fail; int causal; } cats_att_ctx;
 static void cats_att_tasks(void *vp, long lo, long hi)
 {
 	cats_att_ctx *a = (cats_att_ctx*)vp;
@@ -4896,6 +4913,7 @@ static void cats_att_tasks(void *vp, long lo, long hi)
 				l0 = i + 1 > window ? i + 1 - window : 0;
 				h0 = i + window < t ? i + window : t;
 			}
+			if (a->causal && h0 > i + 1) h0 = i + 1;
 			cats_softmax_scaled(row, t, l0, h0, a->scale);
 		}
 		cats_gemm_nt_cpu(ob, sc, a->vt + (size_t)g * hd * t, rows, t, hd, NULL);				// P . V
@@ -4903,8 +4921,9 @@ static void cats_att_tasks(void *vp, long lo, long hi)
 	}
 	(free)(sc); (free)(ob);
 }
-static inline int cats_attention_bidir(float *out, const float *q, const float *k, const float *v,
-				       size_t t, unsigned nq, unsigned nkv, unsigned hd, float scale, size_t window)
+// causal != 0 additionally restricts token i to keys j <= i (decoder-style attention without a KV cache).
+static inline int cats_attention(float *out, const float *q, const float *k, const float *v,
+				 size_t t, unsigned nq, unsigned nkv, unsigned hd, float scale, size_t window, int causal)
 {
 	if (!nkv || nq % nkv || !t) return -1;
 	const size_t qs = (size_t)nq * hd, ks = (size_t)nkv * hd, nb = (t + CATS_ATT_ROWS - 1) / CATS_ATT_ROWS;
@@ -4921,11 +4940,68 @@ static inline int cats_attention_bidir(float *out, const float *q, const float *
 		float *dst = vt + ((size_t)g * hd + d) * t;
 		for (size_t i = 0; i < t; i++) dst[i] = v[i * ks + (size_t)g * hd + d];
 	}
-	cats_att_ctx ac = { out, qp, kp, vt, t, nq, hd, nb, nq / nkv, scale, window, qs, 0 };
+	cats_att_ctx ac = { out, qp, kp, vt, t, nq, hd, nb, nq / nkv, scale, window, qs, 0, causal };
 	cats_pfor((long)(nq * nb), 1, cats_att_tasks, &ac);
 	int fail = ac.fail;
 	(free)(qp); (free)(kp); (free)(vt);
 	return fail ? -1 : 0;
+}
+static inline int cats_attention_bidir(float *out, const float *q, const float *k, const float *v,
+				       size_t t, unsigned nq, unsigned nkv, unsigned hd, float scale, size_t window)
+{
+	return cats_attention(out, q, k, v, t, nq, nkv, hd, scale, window, 0);
+}
+
+// RoPE in the "adjacent pair" layout (complex multiplication of (x[2j], x[2j+1]), Mistral / Llama-original / Pixtral).
+// cs/sn hold one cos/sin per pair; cats_rope_pairs rotates npairs pairs of one head in place.
+static inline void cats_rope_pairs(float *x, const float *cs, const float *sn, unsigned npairs)
+{
+	for (unsigned j = 0; j < npairs; j++) {
+		float a = x[2*j], b = x[2*j + 1];
+		x[2*j]     = a * cs[j] - b * sn[j];
+		x[2*j + 1] = a * sn[j] + b * cs[j];
+	}
+}
+// 1-D table for the layout above: cs/sn [n][dim/2] with angle pos[i] * theta^(-2j/dim).
+static inline void cats_rope_table_pairs(float *cs, float *sn, const float *pos, size_t n, unsigned dim, float theta)
+{
+	const unsigned h = dim / 2;
+	for (size_t i = 0; i < n; i++) for (unsigned j = 0; j < h; j++) {
+		double a = (double)pos[i] * pow((double)theta, -2.0 * j / dim);
+		cs[i*h + j] = (float)cos(a);
+		sn[i*h + j] = (float)sin(a);
+	}
+}
+// x = silu(gate) * up, element-wise (SwiGLU)
+static inline void cats_swiglu(float *gate, const float *up, size_t n)
+{
+	#pragma omp parallel for schedule(static)
+	for (long i = 0; i < (long)n; i++) gate[i] = cats_silu(gate[i]) * up[i];
+}
+// L2-normalises n values in place (leaves a zero vector alone)
+static inline void cats_l2norm(float *x, size_t n)
+{
+	double s = 0;
+	for (size_t i = 0; i < n; i++) s += (double)x[i] * x[i];
+	if (s <= 0) return;
+	const float inv = (float)(1.0 / sqrt(s));
+	for (size_t i = 0; i < n; i++) x[i] *= inv;
+}
+// dst[d] = max over the rows of src[rows][d]
+static inline void cats_amax_rows(float *dst, const float *src, size_t rows, size_t d)
+{
+	if (!rows) { memset(dst, 0, d * sizeof(float)); return; }
+	memcpy(dst, src, d * sizeof(float));
+	for (size_t r = 1; r < rows; r++) for (size_t j = 0; j < d; j++) if (src[r*d + j] > dst[j]) dst[j] = src[r*d + j];
+}
+// Reads a whole tensor into a malloc'd float array. want > 0 checks the element count. NULL if missing or wrong.
+static inline float* cats_st_get_f32(const cats_st *s, const char *name, int64_t want)
+{
+	const cats_st_tensor *t = cats_st_find(s, name);
+	if (!t || (want > 0 && cats_st_numel(t) != want)) return NULL;
+	float *p = (float*)(malloc)((size_t)cats_st_numel(t) * sizeof(float));
+	if (p && cats_st_read_f32(s, t, p)) { (free)(p); p = NULL; }
+	return p;
 }
 
 // ---------------------------------------------------------------------------

@@ -1,0 +1,12 @@
+[
+  {"id": "img-q4", "kind": "image", "name": "画像 Q4（約230MB）", "model": "models/mme2_img_q4/model.safetensors",
+   "note": "画像の塔だけ。標準の精度（元モデルとのコサイン 約0.98）。"},
+  {"id": "img-mix", "kind": "image", "name": "画像 Q3/Q4 混合（約205MB）", "model": "models/mme2_img_mix/model.safetensors",
+   "note": "前半12層を Q3、後半を Q4。コサイン 約0.96。"},
+  {"id": "img-q3", "kind": "image", "name": "画像 Q3（約180MB）", "model": "models/mme2_img_q3/model.safetensors",
+   "note": "最小。ベクトルは元から離れます（コサイン 約0.91）が、画像どうしの順位は保たれました（7枚での確認）。"},
+  {"id": "txt-q4", "kind": "text", "name": "文章 Q4（日英、約350MB）", "model": "models/mme2_txt_q4/model.safetensors", "tokenizer": "models/mme2_txt_q4/tokenizer.mm2t",
+   "note": "文章検索を使うときだけ読み込みます。語彙は日英約3.9万語。"},
+  {"id": "txt-q3", "kind": "text", "name": "文章 Q3（日英、約270MB）", "model": "models/mme2_txt_q3/model.safetensors", "tokenizer": "models/mme2_txt_q3/tokenizer.mm2t",
+   "note": "さらに小さい（コサイン 約0.94）。"}
+]

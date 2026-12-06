@@ -93,25 +93,34 @@ int main(void)
 	{
 		cats_ptq1_0_r2 r2;
 		cats_ptq1_0_r2_pack(&r2, &pk[0][0], ROWS, N);
-		const size_t arow = cats_q8_0_row_bytes(N);
-		int8_t *xq = malloc(T * arow);
-		for (int t = 0; t < T; t++) cats_q8_0_quantize(xq + t * arow, x[t], N);
-		static float o2[T * ROWS];
+		const size_t nbk = N / 128;
+		int8_t *xq = malloc(T * N); float *xs = malloc(T * nbk * 4); int32_t *xm = malloc(T * nbk * 4);
+		/* quantizers: avx == scalar */
+		if (cats_cpu_simd_level() >= 1) {
+			int8_t *q2 = malloc(T * N); float *s2 = malloc(T * nbk * 4); int32_t *m2 = malloc(T * nbk * 4); int qbad = 0;
+			for (int t = 0; t < T; t++) { cats_q8_128_quantize_scalar(xq + t * N, xs + t * nbk, xm + t * nbk, x[t], N); cats_q8_128_quantize_avx(q2 + t * N, s2 + t * nbk, m2 + t * nbk, x[t], N); }
+			if (memcmp(xq, q2, T * N) || memcmp(xs, s2, T * nbk * 4) || memcmp(xm, m2, T * nbk * 4)) qbad = 1;
+			printf("q8_128 quantize avx == scalar: %s\n", qbad ? "FAIL" : "ok"); bad += qbad;
+			free(q2); free(s2); free(m2);
+		}
+		for (int t = 0; t < T; t++) cats_q8_128_quantize(xq + t * N, xs + t * nbk, xm + t * nbk, x[t], N);
+		static float o2[T * ROWS], os[T * ROWS];
 		const char *lv[] = { "scalar", "avx", "avx2" };
 		for (int l = 0; l < 3; l++) {
 			if (l > cats_cpu_simd_level()) { printf("r2 %-6s: skipped (CPU)\n", lv[l]); continue; }
-			cats_r2_ctx c; float *corr = malloc(T * (N / 128) * 4);
-			for (int t = 0; t < T; t++) for (int b = 0; b < N / 128; b++) { const int8_t *y = xq + t * arow + b * 4 * 36; float a = 0; for (int k = 0; k < 4; k++, y += 36) { int s = 0; float ds; for (int i = 0; i < 32; i++) s += y[i]; memcpy(&ds, y + 32, 4); a += ds * s; } corr[t * (N / 128) + b] = a; }
-			c = (cats_r2_ctx){ o2, &r2, xq, corr, T };
+			cats_r2_ctx c = { o2, &r2, xq, xs, xm, T };
 			if (l == 0) cats_r2_body_scalar(&c, 0, ROWS);
 #if CATS_SIMD_X86
 			if (l == 1) cats_r2_body_avx(&c, 0, ROWS);
 			if (l == 2) cats_r2_body_avx2(&c, 0, ROWS);
 #endif
-			double me = 0; for (int i = 0; i < T * ROWS; i++) me = fmax(me, fabs(o2[i] - out[i]) / (1 + fabs(out[i])));
-			printf("r2 %-6s: max diff vs original kernel %.2e (%s)\n", lv[l], me, me < 1e-4 ? "ok" : "FAIL"); if (me >= 1e-4) bad++;
-			free(corr);
+			/* vs the float reference: only the 8-bit activation rounding (one scale per 128) is left */
+			double me = 0; for (int i = 0; i < T * ROWS; i++) me = fmax(me, fabs(o2[i] - ref[i]) / (1 + fabs(ref[i])));
+			double md = 0; if (l) for (int i = 0; i < T * ROWS; i++) md = fmax(md, fabs(o2[i] - os[i]) / (1 + fabs(os[i])));
+			printf("r2 %-6s: max rel err vs float reference %.2e, vs scalar %.2e (%s)\n", lv[l], me, md, me < 6e-2 && md < 1e-4 ? "ok" : "FAIL"); if (me >= 6e-2 || md >= 1e-4) bad++;
+			if (l == 0) memcpy(os, o2, sizeof os);
 		}
+		free(xs); free(xm);
 		free(xq); cats_ptq1_0_r2_free(&r2);
 	}
 	/* Hadamard: orthonormal, involutive, inverse() undoes forward */

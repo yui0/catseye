@@ -5,6 +5,7 @@ The `PTQ1_0` GGUF (ternary weights, 1.75 bit/weight, 6 GB) is used as it is.
 
 ```sh
 make model        # downloads models/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf (6 GB)
+make model-uncensored  # or the Uncensored variant (AtomicChat, same format): models/Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf
 make mmproj       # optional: the vision tower (0.6 GB), for image input
 make
 ./bonsai models/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf -p "Explain quantum computing in simple terms."
@@ -21,7 +22,7 @@ By default one thread per physical core is used (`-j N` to change; hyper-threads
 
 Needs ~14 GB of RAM (the weights are repacked at load, see below; the file stays mapped but is only paged in once),
 plus the KV cache (`-c`, 128 KB per token), plus ~2 GB for the vision tower. Measured on a Xeon E5-2697 v2
-(12 cores, AVX only, DDR3 about 46 GB/s): **about 4 tokens/s generation**, 4.5 tokens/s prompt processing.
+(12 cores, AVX only, DDR3 about 46 GB/s): **about 4 tokens/s generation**, 7 tokens/s prompt processing (the machine was shared with another job, so the numbers vary).
 
 ## Layout
 
@@ -40,7 +41,10 @@ plus the KV cache (`-c`, 128 KB per token), plus ~2 GB for the vision tower. Mea
 * The file's `PTQ1_0` packs 5 trits per byte in base 3, which needs multiplications to decode. At load the weights are repacked
   into 2-bit planes (`trit + 1`, 32 bytes per 128 weights, plane k = Q8_0 block k): decoding is a shift and a mask.
 * The dot product is integer only: `maddubs(u, y)` adds the products of the 2-bit values with the int8 activations, and
-  `sum(y)` (computed once per matmul, not per weight row) is subtracted. float is used only to apply one scale per 32 values.
+  `sum(y)` (an int32 per 128 activations, computed once per matmul) is subtracted in the integer domain. The activations get one
+  scale per 128 values (`cats_q8_128_quantize`, instead of Q8_0's one per 32), so the four planes are summed in int16 and the
+  int->float conversion and scaling happen once per 128 weights. That was +20-25 % generation and +70 % prompt speed over
+  the per-32 version, with the same greedy output on the test prompts. The rotated inputs are near-Gaussian, so the coarser scale costs little.
 * Measured, single thread, same data: this kernel 0.08 ns/weight; a bit-serial version with 64-bit `AND` + `popcnt` on
   8 activation bit planes 0.19 ns/weight, so plain bit operations are slower than `maddubs` for int8 activations.
 * Generation is now limited by instruction throughput, not by memory (7 GB per token at 46 GB/s would allow ~6.5 tokens/s).
@@ -88,3 +92,10 @@ llama.cpp fork. Not verified: the logits and the image embeddings were not compa
 model read "ASTRONAUTS LAND ON PLAIN" as "... ON MOON"; resolution or the model, not determined), and the AVX2/FMA kernels
 (`cats_ptq1_0_decode_avx2`, `cats_ptq1_0_rowdot_avx2`, `cats_r2_body_avx2`) compile but could not be run on the development
 machine (AVX only); `CATS_SIMD=avx` forces the AVX path on an AVX2 CPU, `test_ptq1_0` checks the AVX2 kernels when it runs on one.
+
+## Uncensored variant
+
+[AtomicChat/Ternary-Bonsai-2.5-27B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Ternary-Bonsai-2.5-27B-Uncensored-GGUF)
+(`make model-uncensored`) is the same file layout and size as the original `PTQ1_0`: header and all fp16 scales are identical, only
+12.5M ternary codes in 36 matrices (layers 27-44) differ. It loads and runs with no code change (the 8 MB header and tensor table were
+compared byte for byte). Its separate LoRA GGUF is not supported; use the merged PTQ1_0.

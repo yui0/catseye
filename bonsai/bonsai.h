@@ -49,6 +49,8 @@ typedef struct {
 	/* scratch (BN_MAXT tokens) */
 	float *x, *h, *att, *qkv, *z, *qf, *kf, *vf, *g1, *g2, *al, *be, *sc, *logits;
 	int8_t *xq;
+	float *xs;	/* repacked path: one scale per 128 activations, and the int32 sum of the 128 values (see cats_q8_128_quantize) */
+	int32_t *xsm;
 	int eos, eos2;
 	/* speculative decoding with the MTP head (see bn_mtp_open) */
 	int nextn;		/* nextn_predict_layers of the GGUF: the last block(s) are the MTP head and not part of the main pass */
@@ -132,7 +134,7 @@ static void bn_close(bn_model *m)
 	if (m->rp) for (int i = 0; i < m->g.nt; i++) cats_ptq1_0_r2_free(&m->rp[i]);
 	free(m->rp); free(m->L); free(m->kc); free(m->vc); free(m->S); free(m->cs);
 	free(m->x); free(m->h); free(m->att); free(m->qkv); free(m->z); free(m->qf); free(m->kf); free(m->vf);
-	free(m->g1); free(m->g2); free(m->al); free(m->be); free(m->sc); free(m->logits); free(m->xq);
+	free(m->g1); free(m->g2); free(m->al); free(m->be); free(m->sc); free(m->logits); free(m->xq); free(m->xs); free(m->xsm);
 	cg_close(&m->g);
 	memset(m, 0, sizeof *m);
 }
@@ -247,8 +249,10 @@ static int bn_open(bn_model *m, const char *path, int ctx)
 	m->al = (float*)malloc(T * m->nv * 4); m->be = (float*)malloc(T * m->nv * 4);
 	m->sc = (float*)malloc((size_t)(omp_get_max_threads() + 1) * ctx * 4);
 	m->logits = (float*)malloc((size_t)m->vocab * 4);
-	m->xq = (int8_t*)malloc(T * cats_q8_0_row_bytes(maxin > (size_t)m->inner ? maxin : m->inner));
-	if (!m->kc || !m->vc || !m->S || !m->cs || !m->x || !m->h || !m->xq || !m->sc || !m->logits) { fprintf(stderr, "bonsai: out of memory\n"); return -1; }
+	const size_t xin = maxin > (size_t)m->inner ? maxin : m->inner;
+	m->xq = (int8_t*)malloc(T * cats_q8_0_row_bytes(xin));
+	m->xs = (float*)malloc(T * (xin / 128 + 1) * sizeof(float)); m->xsm = (int32_t*)malloc(T * (xin / 128 + 1) * sizeof(int32_t));
+	if (!m->kc || !m->vc || !m->S || !m->cs || !m->x || !m->h || !m->xq || !m->xs || !m->xsm || !m->sc || !m->logits) { fprintf(stderr, "bonsai: out of memory\n"); return -1; }
 	if (!getenv("BONSAI_NOREPACK")) {
 		/* 2-bit planes for the integer kernels (+~1 GB over the file); token_embd is only read row by row and stays as is */
 		const double t0 = bn_now();
@@ -280,14 +284,20 @@ static void bn_prep(bn_model *m, float *x, int nt, int in)
 		#pragma omp parallel for schedule(static) if(nt > 1)
 		for (int t = 0; t < nt; t++) cats_hadamard_rows(x + (size_t)t * in, 1, in, m->hblock, sg, 0);
 	}
-	const size_t arow = cats_q8_0_row_bytes(in);
+	const size_t arow = cats_q8_0_row_bytes(in), nb = in / 128;
+	if (m->rp) {
+		#pragma omp parallel for schedule(static) if(nt > 1)
+		for (int t = 0; t < nt; t++) cats_q8_128_quantize(m->xq + (size_t)t * in, m->xs + t * nb, m->xsm + t * nb, x + (size_t)t * in, in);
+		return;
+	}
 	#pragma omp parallel for schedule(static) if(nt > 1)
 	for (int t = 0; t < nt; t++) cats_q8_0_quantize(m->xq + t * arow, x + (size_t)t * in, in);
 }
 static void bn_mm(const bn_model *m, float *out, const cg_tensor *w, int nt)
 {
 	const cats_ptq1_0_r2 *r = m->rp ? &m->rp[w - m->g.t] : NULL;
-	if (r && r->w) { cats_matmul_r2_q8_0(out, r, m->xq, nt); return; }
+	if (r && r->w) { cats_matmul_r2(out, r, m->xq, m->xs, m->xsm, nt); return; }
+	if (m->rp) { fprintf(stderr, "bonsai: tensor %s was not repacked\n", w->name); exit(1); }
 	cats_matmul_ptq1_0_q8_0(out, (const uint8_t*)w->data, m->xq, nt, (size_t)w->dim[0], (size_t)w->dim[1]);
 }
 static void bn_embed(const bn_model *m, int id, float *out)
