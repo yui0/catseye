@@ -4558,6 +4558,148 @@ static inline void cats_gemm_nt_q3_0(float *c, const float *x, const uint8_t *w,
 	(free)(xq);
 }
 
+// ---- Q2_0: 2-bit weights in blocks of 32 along the input dimension, 10 bytes per block (2.5 bits per weight) ----
+// [0..1] fp16 scale d, [2..9] the 2-bit fields (byte i holds values i, i+8, i+16, i+24 at bit 0, 2, 4, 6, as in Q3_0).
+// value = (q - 1.5) * d, i.e. -1.5d, -0.5d, 0.5d, 1.5d (no zero: measured better than -2..1 on Gaussian / Laplace weights).
+#define CATS_Q2_0_BYTES	10
+static inline size_t cats_q2_0_row_bytes(size_t n) { return n / CATS_Q4_0_BLOCK * CATS_Q2_0_BYTES; }
+static inline void cats_q2_0_quantize_row(const float *x, size_t n, uint8_t *out, int refine)
+{
+	for (size_t b = 0; b < n / CATS_Q4_0_BLOCK; b++, x += CATS_Q4_0_BLOCK, out += CATS_Q2_0_BYTES) {
+		float amax = 0;
+		for (int j = 0; j < 32; j++) if (fabsf(x[j]) > amax) amax = fabsf(x[j]);
+		int bq[32];
+		float bd = 0, berr = FLT_MAX;
+		for (int j = 0; j < 32; j++) bq[j] = 2;
+		if (amax > 0) {
+			const int tries = refine ? 23 : 1;
+			for (int t = 0; t < tries; t++) {
+				const float d0 = amax / 1.5f * (refine ? 0.5f + 0.05f * t : 1.0f), id = 1.0f / d0;
+				int q[32];
+				float sxq = 0, sqq = 0;
+				for (int j = 0; j < 32; j++) {
+					int v = (int)floorf(x[j] * id + 2.0f);
+					v = v < 0 ? 0 : v > 3 ? 3 : v;
+					q[j] = v;
+					const float lv = (float)v - 1.5f;
+					sxq += x[j] * lv; sqq += lv * lv;
+				}
+				const float d1 = sqq > 0 ? sxq / sqq : d0;		// least-squares scale for these levels
+				const float d = cats_half_to_float(cats_float_to_half(d1));
+				float err = 0;
+				for (int j = 0; j < 32; j++) { const float e = x[j] - ((float)q[j] - 1.5f) * d; err += e * e; }
+				if (err < berr) { berr = err; bd = d; memcpy(bq, q, sizeof(q)); }
+			}
+		}
+		const uint16_t dh = cats_float_to_half(bd);
+		out[0] = (uint8_t)dh; out[1] = (uint8_t)(dh >> 8);
+		memset(out + 2, 0, 8);
+		for (int j = 0; j < 32; j++) out[2 + (j & 7)] |= (uint8_t)(bq[j] << (2 * (j >> 3)));
+	}
+}
+static inline void cats_q2_0_dequantize_row(const uint8_t *in, size_t n, float *out)
+{
+	for (size_t b = 0; b < n / CATS_Q4_0_BLOCK; b++, in += CATS_Q2_0_BYTES, out += CATS_Q4_0_BLOCK) {
+		const float d = cats_half_to_float(cats_load_u16(in));
+		for (int j = 0; j < 32; j++) out[j] = ((float)((in[2 + (j & 7)] >> (2 * (j >> 3))) & 3) - 1.5f) * d;
+	}
+}
+// integer weights are 2q-3 (-3, -1, 1, 3), so the scale of a block is d / 2
+static float cats_dot_q2_0_q8_0_scalar(const uint8_t *a, const int8_t *b, int n)
+{
+	float val = 0.0f;
+	for (int i = 0; i < n / CATS_Q4_0_BLOCK; i++, a += CATS_Q2_0_BYTES, b += CATS_Q8_0_BYTES) {
+		int32_t ival = 0;
+		for (int j = 0; j < 32; j++) ival += (2 * (int32_t)((a[2 + (j & 7)] >> (2 * (j >> 3))) & 3) - 3) * b[j];
+		float ds;
+		memcpy(&ds, b + 32, 4);
+		val += (float)ival * (0.5f * cats_half_to_float(cats_load_u16(a)) * ds);
+	}
+	return val;
+}
+#if CATS_SIMD_X86
+CATS_AVX_FN static float cats_dot_q2_0_q8_0_avx(const uint8_t *a, const int8_t *b, int n)
+{
+	float sum = 0.0f;
+	const __m128i m3 = _mm_set1_epi8(3), three = _mm_set1_epi8(3);
+	for (int i = 0; i < n / CATS_Q4_0_BLOCK; i++, a += CATS_Q2_0_BYTES, b += CATS_Q8_0_BYTES) {
+		const __m128i qs = _mm_loadl_epi64((const __m128i*)(a + 2));
+		const __m128i l0 = _mm_unpacklo_epi64(_mm_and_si128(qs, m3), _mm_and_si128(_mm_srli_epi16(qs, 2), m3));	// values 0..15
+		const __m128i l1 = _mm_unpacklo_epi64(_mm_and_si128(_mm_srli_epi16(qs, 4), m3), _mm_and_si128(_mm_srli_epi16(qs, 6), m3));	// 16..31
+		const __m128i q0 = _mm_sub_epi8(_mm_add_epi8(l0, l0), three), q1 = _mm_sub_epi8(_mm_add_epi8(l1, l1), three);
+		const __m128i s = _mm_add_epi32(cats_mul_sum_i8_pairs(q0, _mm_loadu_si128((const __m128i*)b)), cats_mul_sum_i8_pairs(q1, _mm_loadu_si128((const __m128i*)(b + 16))));
+		__m128i t = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0x4E));
+		t = _mm_add_epi32(t, _mm_shuffle_epi32(t, 0xB1));
+		float ds;
+		memcpy(&ds, b + 32, 4);
+		sum += (float)_mm_cvtsi128_si32(t) * (0.5f * cats_half_to_float(cats_load_u16(a)) * ds);
+	}
+	return sum;
+}
+#endif
+#if CATS_SIMD_NEON
+static float cats_dot_q2_0_q8_0_neon(const uint8_t *a, const int8_t *b, int n)
+{
+	float sum = 0.0f;
+	const uint8x8_t m3 = vdup_n_u8(3);
+	const int8x16_t three = vdupq_n_s8(3);
+	for (int i = 0; i < n / CATS_Q4_0_BLOCK; i++, a += CATS_Q2_0_BYTES, b += CATS_Q8_0_BYTES) {
+		const uint8x8_t qs = vld1_u8(a + 2);
+		const uint8x16_t l0 = vcombine_u8(vand_u8(qs, m3), vand_u8(vshr_n_u8(qs, 2), m3));
+		const uint8x16_t l1 = vcombine_u8(vand_u8(vshr_n_u8(qs, 4), m3), vshr_n_u8(qs, 6));
+		const int8x16_t q0 = vsubq_s8(vreinterpretq_s8_u8(vaddq_u8(l0, l0)), three);
+		const int8x16_t q1 = vsubq_s8(vreinterpretq_s8_u8(vaddq_u8(l1, l1)), three);
+		int32x4_t acc = cats_neon_dot(vdupq_n_s32(0), q0, vld1q_s8(b));
+		acc = cats_neon_dot(acc, q1, vld1q_s8(b + 16));
+		float ds;
+		memcpy(&ds, b + 32, 4);
+		sum += (float)vaddvq_s32(acc) * (0.5f * cats_half_to_float(cats_load_u16(a)) * ds);
+	}
+	return sum;
+}
+#endif
+static inline float cats_dot_q2_0_q8_0(const uint8_t *w, const int8_t *a, int n)
+{
+#if CATS_SIMD_X86
+	if (cats_cpu_simd_level() >= 1) return cats_dot_q2_0_q8_0_avx(w, a, n);
+#elif CATS_SIMD_NEON
+	return cats_dot_q2_0_q8_0_neon(w, a, n);
+#endif
+	return cats_dot_q2_0_q8_0_scalar(w, a, n);
+}
+// C[n][out] = X[n][in] . W^T (+ bias) with W stored as Q2_0 rows (no NEON tile kernel: dot products for few tokens, dequantize + float GEMM otherwise)
+static inline void cats_gemm_nt_q2_0(float *c, const float *x, const uint8_t *w, size_t n, size_t in, size_t out,
+				     const float *bias)
+{
+	if (!n || !in || !out || in % CATS_Q4_0_BLOCK) return;
+	const size_t arow = cats_q8_0_row_bytes(in), wrow = cats_q2_0_row_bytes(in);
+	if (n >= CATS_Q4_0_DEQUANT_MIN) {
+		static float *scratch;
+		static size_t cap;
+		if (cap < in * out) {
+			(free)(scratch);
+			scratch = (float*)(malloc)(in * out * sizeof(float));
+			cap = scratch ? in * out : 0;
+			if (!scratch) return;
+		}
+		#pragma omp parallel for schedule(static)
+		for (long r = 0; r < (long)out; r++) cats_q2_0_dequantize_row(w + (size_t)r * wrow, in, scratch + (size_t)r * in);
+		cats_gemm_nt(c, x, scratch, n, in, out, bias);
+		return;
+	}
+	int8_t *xq = (int8_t*)(malloc)(n * arow);
+	if (!xq) return;
+	#pragma omp parallel for schedule(static) if(n > 1)
+	for (long t = 0; t < (long)n; t++) cats_q8_0_quantize(xq + (size_t)t * arow, x + (size_t)t * in, (int)in);
+	#pragma omp parallel for schedule(static)
+	for (long r = 0; r < (long)out; r++) {
+		const uint8_t *wr = w + (size_t)r * wrow;
+		const float b = bias ? bias[r] : 0.0f;
+		for (size_t t = 0; t < n; t++) c[t * out + r] = cats_dot_q2_0_q8_0(wr, xq + t * arow, (int)in) + b;
+	}
+	(free)(xq);
+}
+
 #if !defined(_WIN32)
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -4570,6 +4712,7 @@ static inline void cats_gemm_nt_q3_0(float *c, const float *x, const uint8_t *w,
 #define CATS_ST_Q4_0	3		// shape = logical [rows, cols]; rows are cats_q4_0 encoded
 #define CATS_ST_Q8_0	4		// shape = logical [rows, cols]; rows are cats_q8_0w encoded (GGUF Q8_0 blocks)
 #define CATS_ST_Q3_0	5		// shape = logical [rows, cols]; rows are cats_q3_0 encoded (3.5 bits per weight)
+#define CATS_ST_Q2_0	6		// shape = logical [rows, cols]; rows are cats_q2_0 encoded (2.5 bits per weight)
 typedef struct {
 	char name[192];
 	int dtype;			// CATS_ST_*, -1 = unsupported
@@ -4638,7 +4781,7 @@ static inline int cats_st_parse(cats_st *s, const char *j, size_t n)
 				d++;
 				t->dtype = !strncmp(d, "F32", 3) ? CATS_ST_F32 : !strncmp(d, "BF16", 4) ? CATS_ST_BF16 :
 					   !strncmp(d, "F16", 3) ? CATS_ST_F16 : !strncmp(d, "Q4_0", 4) ? CATS_ST_Q4_0 :
-					   !strncmp(d, "Q8_0", 4) ? CATS_ST_Q8_0 : !strncmp(d, "Q3_0", 4) ? CATS_ST_Q3_0 : -1;
+					   !strncmp(d, "Q8_0", 4) ? CATS_ST_Q8_0 : !strncmp(d, "Q3_0", 4) ? CATS_ST_Q3_0 : !strncmp(d, "Q2_0", 4) ? CATS_ST_Q2_0 : -1;
 			} else if (!strncmp(j + p, "\"shape\"", 7)) {
 				const char *d = (const char*)memchr(j + p + 7, '[', i - (p + 7));
 				if (!d) return -1;
@@ -4714,17 +4857,18 @@ static inline int64_t cats_st_numel(const cats_st_tensor *t)
 static inline uint64_t cats_st_bytes(int dtype, int64_t n)
 {
 	return dtype == CATS_ST_F32 ? (uint64_t)n * 4 : dtype == CATS_ST_Q4_0 ? cats_q4_0_row_bytes((size_t)n) :
-	       dtype == CATS_ST_Q3_0 ? cats_q3_0_row_bytes((size_t)n) :
+	       dtype == CATS_ST_Q3_0 ? cats_q3_0_row_bytes((size_t)n) : dtype == CATS_ST_Q2_0 ? cats_q2_0_row_bytes((size_t)n) :
 	       dtype == CATS_ST_Q8_0 ? cats_q8_0w_row_bytes((size_t)n) : (uint64_t)n * 2;
 }
 // Pointer to the tensor's bytes inside the mapping (valid until cats_st_close)
 static inline const uint8_t* cats_st_raw(const cats_st *s, const cats_st_tensor *t) { return s->data + t->begin; }
-typedef struct { const uint8_t *p; size_t rb, w; float *dst; int q8; int q3; } cats_dq_ctx;
+typedef struct { const uint8_t *p; size_t rb, w; float *dst; int q8; int q3; int q2; } cats_dq_ctx;
 static void cats_st_dequant_rows(void *vp, long lo, long hi)
 {
 	const cats_dq_ctx *d = (const cats_dq_ctx*)vp;
 	for (long r = lo; r < hi; r++) {
 		if (d->q8) cats_q8_0w_dequantize_row(d->p + (size_t)r * d->rb, d->w, d->dst + (size_t)r * d->w);
+		else if (d->q2) cats_q2_0_dequantize_row(d->p + (size_t)r * d->rb, d->w, d->dst + (size_t)r * d->w);
 		else if (d->q3) cats_q3_0_dequantize_row(d->p + (size_t)r * d->rb, d->w, d->dst + (size_t)r * d->w);
 		else cats_q4_0_dequantize_row(d->p + (size_t)r * d->rb, d->w, d->dst + (size_t)r * d->w);
 	}
@@ -4735,11 +4879,11 @@ static inline int cats_st_read_f32(const cats_st *s, const cats_st_tensor *t, fl
 	int64_t n = cats_st_numel(t);
 	const uint8_t *p = s->data + t->begin;
 	if (t->dtype < 0 || cats_st_bytes(t->dtype, n) != t->end - t->begin) return -1;
-	if (t->dtype == CATS_ST_Q4_0 || t->dtype == CATS_ST_Q8_0 || t->dtype == CATS_ST_Q3_0) {
+	if (t->dtype == CATS_ST_Q4_0 || t->dtype == CATS_ST_Q8_0 || t->dtype == CATS_ST_Q3_0 || t->dtype == CATS_ST_Q2_0) {
 		if (t->ndim != 2 || t->shape[1] % CATS_Q4_0_BLOCK) return -1;
-		const int q8 = t->dtype == CATS_ST_Q8_0, q3 = t->dtype == CATS_ST_Q3_0;
+		const int q8 = t->dtype == CATS_ST_Q8_0, q3 = t->dtype == CATS_ST_Q3_0, q2 = t->dtype == CATS_ST_Q2_0;
 		const size_t rb = (size_t)cats_st_bytes(t->dtype, t->shape[1]);
-		cats_dq_ctx dc = { p, rb, (size_t)t->shape[1], dst, q8, q3 };
+		cats_dq_ctx dc = { p, rb, (size_t)t->shape[1], dst, q8, q3, q2 };
 		cats_pfor(t->shape[0], 16, cats_st_dequant_rows, &dc);
 		return 0;
 	}
@@ -4759,9 +4903,10 @@ static inline int cats_st_read_row_f32(const cats_st *s, const cats_st_tensor *t
 {
 	if (t->ndim != 2 || row < 0 || row >= t->shape[0] || t->dtype < 0) return -1;
 	int64_t w = t->shape[1];
-	if (t->dtype == CATS_ST_Q4_0 || t->dtype == CATS_ST_Q8_0 || t->dtype == CATS_ST_Q3_0) {
+	if (t->dtype == CATS_ST_Q4_0 || t->dtype == CATS_ST_Q8_0 || t->dtype == CATS_ST_Q3_0 || t->dtype == CATS_ST_Q2_0) {
 		if (w % CATS_Q4_0_BLOCK) return -1;
-		if (t->dtype == CATS_ST_Q3_0) cats_q3_0_dequantize_row(s->data + t->begin + (size_t)row * cats_q3_0_row_bytes((size_t)w), (size_t)w, dst);
+		if (t->dtype == CATS_ST_Q2_0) cats_q2_0_dequantize_row(s->data + t->begin + (size_t)row * cats_q2_0_row_bytes((size_t)w), (size_t)w, dst);
+		else if (t->dtype == CATS_ST_Q3_0) cats_q3_0_dequantize_row(s->data + t->begin + (size_t)row * cats_q3_0_row_bytes((size_t)w), (size_t)w, dst);
 		else if (t->dtype == CATS_ST_Q8_0) cats_q8_0w_dequantize_row(s->data + t->begin + (size_t)row * cats_q8_0w_row_bytes((size_t)w), (size_t)w, dst);
 		else cats_q4_0_dequantize_row(s->data + t->begin + (size_t)row * cats_q4_0_row_bytes((size_t)w), (size_t)w, dst);
 		return 0;
@@ -4787,6 +4932,7 @@ static inline int cats_st_gemm_nt(float *c, const float *x, const cats_st *s, co
 	if (t->dtype == CATS_ST_Q4_0) { if (in % CATS_Q4_0_BLOCK) return -1; cats_gemm_nt_q4_0(c, x, w, n, in, out, bias); return 0; }
 	if (t->dtype == CATS_ST_Q8_0) { if (in % CATS_Q4_0_BLOCK) return -1; cats_gemm_nt_q8_0(c, x, w, n, in, out, bias); return 0; }
 	if (t->dtype == CATS_ST_Q3_0) { if (in % CATS_Q4_0_BLOCK) return -1; cats_gemm_nt_q3_0(c, x, w, n, in, out, bias); return 0; }
+	if (t->dtype == CATS_ST_Q2_0) { if (in % CATS_Q4_0_BLOCK) return -1; cats_gemm_nt_q2_0(c, x, w, n, in, out, bias); return 0; }
 	if (n >= CATS_Q4_0_DEQUANT_MIN) {
 		static float *scratch;
 		static size_t cap;

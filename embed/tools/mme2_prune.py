@@ -176,6 +176,7 @@ def main():
             tensors[name] = t
     save_file(tensors, os.path.join(a.out_dir, 'model.safetensors'), metadata={'format': 'pt'})
     mt.write_tokenizer(os.path.join(a.out_dir, 'tokenizer.mm2t'), new_tokens, new_merges)
+    json.dump(order, open(os.path.join(a.out_dir, 'vocab_order.json'), 'w'))  # new id i = old id order[i] (mme2_distill.py)
     size = os.path.getsize(os.path.join(a.out_dir, 'model.safetensors'))
     print(f'wrote {a.out_dir}/model.safetensors ({size / 1e6:.0f} MB) and tokenizer.mm2t')
 

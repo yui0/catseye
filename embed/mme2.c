@@ -4,13 +4,15 @@
 //		mme2 -m MODEL_DIR vec  FILE_OR_"text"            print the 1024-d unit vector
 //		mme2 -m MODEL_DIR sim  QUERY CANDIDATE...        rank candidates by cosine similarity
 //		mme2 -m MODEL_DIR -C CACHE index FILE...         embed images once and keep them in the cache
-//		mme2 -m MODEL_DIR [-3] [-V|-T] quantize OUT.safetensors
+//		mme2 -m MODEL_DIR [-3|-2] [-V|-T] quantize OUT.safetensors
 //
 //	QUERY / CANDIDATE: an image file (jpg/png/...), or text when it is not an existing file or -t is used
 //	(text needs -k TOKENIZER.mm2t; make one with tools/mme2_tokenizer.py or tools/mme2_prune.py).
 //	The model takes no prompts: text is embedded as it is. Image embeddings are cached in -C FILE
 //	(path + size + mtime + resize length).
 //---------------------------------------------------------
+
+// https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_NO_HDR
@@ -156,7 +158,7 @@ static const char *dtype_name(int d) { return d == CATS_ST_F32 ? "F32" : d == CA
 // 2-D matrices whose input dim is a multiple of 32 become Q4_0 (or Q3_0, 3.5 bit); norms, scalars and the 4-D patch
 // convolution keep their dtype. The video encoder is dropped (not ported); drop_text / drop_vision remove a tower.
 // refine > 0 searches a better scale per block (slower, lower error).
-static int quantize_model(const char *dir, const char *out_path, int refine, const char *keep, int q3_all, const char *q3_words, int drop_text, int drop_vision)
+static int quantize_model(const char *dir, const char *out_path, int refine, const char *keep, int q3_all, const char *q3_words, int drop_text, int drop_vision, int q2_all, const char *q2_words)
 {
 	char in_path[1024];
 	snprintf(in_path, sizeof in_path, "%s/model.safetensors", dir);
@@ -171,7 +173,7 @@ static int quantize_model(const char *dir, const char *out_path, int refine, con
 		if (!strncmp(t->name, "temporal_encoder.", 17)) continue;
 		if (drop_text && !strncmp(t->name, "text_model.", 11)) continue;
 		if (drop_vision && !strncmp(t->name, "vision_model.", 13)) continue;
-		if (t->dtype < 0 || t->dtype == CATS_ST_Q4_0 || t->dtype == CATS_ST_Q3_0) { fprintf(stderr, "mme2: %s: unsupported dtype\n", t->name); return -1; }
+		if (t->dtype < 0 || t->dtype == CATS_ST_Q4_0 || t->dtype == CATS_ST_Q3_0 || t->dtype == CATS_ST_Q2_0) { fprintf(stderr, "mme2: %s: unsupported dtype\n", t->name); return -1; }
 		cats_st_entry *x = &e[n];
 		x->name = t->name; x->ndim = t->ndim; memcpy(x->shape, t->shape, sizeof x->shape);
 		before += t->end - t->begin;
@@ -187,18 +189,27 @@ static int quantize_model(const char *dir, const char *out_path, int refine, con
 			snprintf(list, sizeof list, "%s", q3_words);
 			for (char *w = strtok(list, ","); w; w = strtok(NULL, ",")) if (strstr(t->name, w)) q3 = 1;
 		}
+		int q2 = q2_all;
+		if (matrix && q2_words && !q2) {	// -Z a,b : Q2_0 (2.5 bit) for the tensors whose name contains a or b
+			char list[512];
+			snprintf(list, sizeof list, "%s", q2_words);
+			for (char *w = strtok(list, ","); w; w = strtok(NULL, ",")) if (strstr(t->name, w)) q2 = 1;
+		}
+		if (q2) q3 = 0;
 		if (matrix) {
-			size_t rows = (size_t)t->shape[0], cols = (size_t)t->shape[1], rb = q3 ? cats_q3_0_row_bytes(cols) : cats_q4_0_row_bytes(cols);
+			size_t rows = (size_t)t->shape[0], cols = (size_t)t->shape[1];
+			size_t rb = q2 ? cats_q2_0_row_bytes(cols) : q3 ? cats_q3_0_row_bytes(cols) : cats_q4_0_row_bytes(cols);
 			float *f = (float*)malloc(rows * cols * sizeof(float));
 			uint8_t *q = (uint8_t*)malloc(rows * rb);
 			if (!f || !q || cats_st_read_f32(&st, t, f)) { fprintf(stderr, "mme2: out of memory / bad tensor %s\n", t->name); return -1; }
 			#pragma omp parallel for schedule(static)
 			for (long r = 0; r < (long)rows; r++) {
-				if (q3) cats_q3_0_quantize_row(f + (size_t)r * cols, cols, q + (size_t)r * rb, refine);
+				if (q2) cats_q2_0_quantize_row(f + (size_t)r * cols, cols, q + (size_t)r * rb, refine);
+				else if (q3) cats_q3_0_quantize_row(f + (size_t)r * cols, cols, q + (size_t)r * rb, refine);
 				else cats_q4_0_quantize_row(f + (size_t)r * cols, cols, q + (size_t)r * rb, refine);
 			}
 			free(f);
-			x->dtype = q3 ? "Q3_0" : "Q4_0"; x->data = q; x->bytes = rows * rb; owned[n] = q;
+			x->dtype = q2 ? "Q2_0" : q3 ? "Q3_0" : "Q4_0"; x->data = q; x->bytes = rows * rb; owned[n] = q;
 			nq++;
 		} else {
 			x->dtype = dtype_name(t->dtype); x->data = cats_st_raw(&st, t); x->bytes = t->end - t->begin;
@@ -220,7 +231,7 @@ static void usage(const char *p)
 		"usage: %s -m MODEL_DIR [options] vec  FILE|TEXT\n"
 		"       %s -m MODEL_DIR [options] sim  QUERY CANDIDATE...\n"
 		"       %s -m MODEL_DIR -C CACHE index FILE...\n"
-		"       %s -m MODEL_DIR [-3] [-F] [-V|-T] [-K words] quantize OUT.safetensors   (load it with -m OUT_DIR)\n"
+		"       %s -m MODEL_DIR [-3|-2] [-F] [-V|-T] [-K words] quantize OUT.safetensors   (load it with -m OUT_DIR)\n"
 		"  -m DIR   directory with model.safetensors (mistralai/Mistral-Multimodal-Embed-1B, or a quantized one)\n"
 		"  -k FILE  tokenizer (.mm2t) for text queries\n"
 		"  -s N     image: length of the longer side after resizing (default 448, multiple of 28 is exact)\n"
@@ -230,6 +241,8 @@ static void usage(const char *p)
 		"  -t       treat the argument as text even if a file of that name exists\n"
 		"  -3       quantize: Q3_0 (3.5 bit) instead of Q4_0 (4.5 bit)\n"
 		"  -W a,b   quantize: Q3_0 only for tensors whose name contains a or b (the rest stay Q4_0)\n"
+		"  -2       quantize: Q2_0 (2.5 bit)\n"
+		"  -Z a,b   quantize: Q2_0 only for tensors whose name contains a or b (the rest follow -3 / Q4_0)\n"
 		"  -F       quantize: plain GGML scales (faster, larger error)\n"
 		"  -V / -T  quantize: drop the vision tower / the text tower\n"
 		"  -K a,b   quantize: keep tensors whose name contains a or b unquantized (e.g. embed_tokens)\n"
@@ -240,10 +253,10 @@ static void usage(const char *p)
 
 int main(int argc, char **argv)
 {
-	int show = MME2_OUT_DIM, top = 10, force_text = 0, threads = 0, fast_q = 0, q3 = 0, drop_text = 0, drop_vision = 0, c;
-	const char *keep_list = NULL, *tokpath = NULL, *q3_list = NULL;
+	int show = MME2_OUT_DIM, top = 10, force_text = 0, threads = 0, fast_q = 0, q3 = 0, q2 = 0, drop_text = 0, drop_vision = 0, c;
+	const char *keep_list = NULL, *tokpath = NULL, *q3_list = NULL, *q2_list = NULL;
 	opterr = 1;
-	while ((c = getopt(argc, argv, "m:k:s:n:N:C:j:K:W:tvF3VT")) != -1) {
+	while ((c = getopt(argc, argv, "m:k:s:n:N:C:j:K:W:Z:tvF32VT")) != -1) {
 		switch (c) {
 		case 'm': g.model_dir = optarg; break;
 		case 'k': tokpath = optarg; break;
@@ -255,6 +268,8 @@ int main(int argc, char **argv)
 		case 'v': verbose = 1; break;
 		case 'F': fast_q = 1; break;
 		case '3': q3 = 1; break;
+		case '2': q2 = 1; break;
+		case 'Z': q2_list = optarg; break;
 		case 'V': drop_vision = 1; break;
 		case 'T': drop_text = 1; break;
 		case 'K': keep_list = optarg; break;
@@ -272,7 +287,7 @@ int main(int argc, char **argv)
 	cats_set_threads(threads);
 	const char *cmd = argv[optind++];
 	if (!strcmp(cmd, "quantize") && optind < argc)
-		return quantize_model(g.model_dir, argv[optind], !fast_q, keep_list, q3, q3_list, drop_text, drop_vision) ? 1 : 0;
+		return quantize_model(g.model_dir, argv[optind], !fast_q, keep_list, q3, q3_list, drop_text, drop_vision, q2, q2_list) ? 1 : 0;
 	cache_load();
 	int rc = 0;
 	if (!strcmp(cmd, "vec") && optind < argc) {
