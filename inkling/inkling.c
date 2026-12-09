@@ -5,7 +5,9 @@
 //---------------------------------------------------------
 
 // Inkling-2-Mini (Thinking Machines, 26B MoE, looped transformer) on Cat's eye: text-only CPU inference of the file
-// written by inkling_quantize. Only what is specific to the architecture lives here (block attention residuals,
+// written by inkling_quantize, or of Majorana-1 (the same model at 1.716 bits per weight) written by majorana_quantize:
+// there the experts stay trellis coded in the file and are expanded one 16x16 tile at a time inside the matrix product
+// (majorana.h), so no expert is ever materialized and an 8 GB machine only keeps the dense weights resident. Only what is specific to the architecture lives here (block attention residuals,
 // the looped middle layers with their cross-pass messages, relative-position attention with sinks, short
 // convolutions, the softcapped SwiGLU experts, the chat format); the safetensors reader, quantized GEMM and the
 // BPE tokenizer are in ../catseye.h.
@@ -28,6 +30,7 @@
 #define CATS_INFER_ONLY
 #include "../catseye.h"
 #include "../catseye_openai.h"
+#include "majorana.h"
 
 static double tick(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 static FILE *trace_f;	// INKLING_TRACE=file: binary (layer, expert) pairs of every routed expert, for cache studies
@@ -50,6 +53,10 @@ typedef struct {
 	int full, boundary, loop, xtype, xtype2;
 	const cats_st_tensor *wq, *wk, *wv, *wo, *wgate;
 	const uint8_t *w13, *w2;
+	int mj;				// Majorana experts: xe = the experts back to back, xh / xent = their index (see majorana.h)
+	const uint8_t *xe;
+	mj_xhdr xh;
+	mj_xent *xent;
 	size_t w13_rb, w2_rb;
 	float *wr, *sink, *qscale, *rscale, *relproj;
 	float *kconv, *vconv, *kstatic, *kwproj, *vstatic, *vwproj;	// sliding: conv [C][K]; full: static [K][C], proj [nkv*K][H]
@@ -93,6 +100,8 @@ typedef struct {
 	int cur_ci;						// visit index of the layer being run (see layer_fwd)
 	pthread_t pf_th; int pf_run, pf_l, pf_n, pf_want[64]; long cpf;	// speculative read of the next layer's experts
 	int fd;	// the model file, for large explicit reads (see prefetch_experts)
+	mj_book *book;			// Majorana: lookup tables of the computed codes
+	float *mj_xr, *mj_yr;		// Majorana: rotated input / output scratch of mj_matmul, [B][H]
 } model_t;
 
 //---------------------------------------------------------
@@ -165,6 +174,21 @@ static void prefetch_experts(const model_t *m, const layer_t *y, const int *want
 	}
 }
 
+// Majorana experts: one contiguous range each
+static void prefetch_mj(const model_t *m, const layer_t *y, const int *want, int n)
+{
+	const int H = m->c.H, I = m->c.I;
+#if defined(__linux__)
+	if (m->fd >= 0) {
+		#pragma omp parallel for schedule(static) if(n > 1)
+		for (int j = 0; j < n; j++)
+			readahead(m->fd, (off64_t)(y->xe + y->xent[want[j]].off - m->st.map), mj_expert_bytes(y->xent, want[j], H, I));
+		return;
+	}
+#endif
+	for (int j = 0; j < n; j++) advise(m, y->xe + y->xent[want[j]].off, mj_expert_bytes(y->xent, want[j], H, I));
+}
+
 static const char *dump_dir;	// INKLING_DUMP=dir: append every MoE input (x%02d.f32, [tokens][H]) and its routing (i%02d.i16, [tokens][topk]) per layer
 static void dump_moe(const model_t *m, int l, int nt, const float *x)
 {
@@ -181,7 +205,7 @@ static int opt_cache_mb = -1;	// -1 = automatic, 0 = off (plain mmap), N = N MB
 static int is_streamed(const char *name)	// tensors left on disk: the routed experts and the embedding table
 {
 	const size_t n = strlen(name);
-	return (n > 4 && !strcmp(name + n - 4, ".w13")) || (n > 3 && !strcmp(name + n - 3, ".w2")) || !strcmp(name, "embed");
+	return (n > 4 && !strcmp(name + n - 4, ".w13")) || (n > 3 && !strcmp(name + n - 3, ".w2")) || (n > 3 && !strcmp(name + n - 3, ".xe")) || !strcmp(name, "embed");
 }
 static int cmp_span(const void *a, const void *b) { const size_t *x = a, *y = b; return (x[0] > y[0]) - (x[0] < y[0]); }
 static size_t pinned_bytes;
@@ -297,11 +321,30 @@ static int load_model(model_t *m, const char *path, int ctx, int passes, int B, 
 		y->loop = l >= c->loop_start && l < c->loop_end;
 		y->wq = gett(st, "blk.%d.wq", l); y->wk = gett(st, "blk.%d.wk", l); y->wv = gett(st, "blk.%d.wv", l);
 		y->wo = gett(st, "blk.%d.wo", l); y->wgate = gett(st, "blk.%d.wgate", l);
-		const cats_st_tensor *w13 = gett(st, "blk.%d.w13", l), *w2 = gett(st, "blk.%d.w2", l);
-		y->xtype = w13->dtype; y->xtype2 = w2->dtype;
-		y->w13 = cats_st_raw(st, w13); y->w2 = cats_st_raw(st, w2);
-		y->w13_rb = (size_t)cats_st_bytes(y->xtype, w13->shape[1]);
-		y->w2_rb = (size_t)cats_st_bytes(y->xtype2, w2->shape[1]);
+		char xn[96];
+		snprintf(xn, sizeof(xn), "blk.%d.xe", l);
+		const cats_st_tensor *xe = cats_st_find(st, xn);
+		if (xe) {		// Majorana experts
+			const cats_st_tensor *xi = gett(st, "blk.%d.xi", l);
+			if (xi->end - xi->begin != sizeof(mj_xhdr) + (size_t)c->E * sizeof(mj_xent)) { fprintf(stderr, "blk.%d.xi: wrong size\n", l); return -1; }
+			y->mj = 1; y->xtype = y->xtype2 = -1;
+			y->xe = cats_st_raw(st, xe);
+			memcpy(&y->xh, cats_st_raw(st, xi), sizeof(mj_xhdr));
+			y->xent = (mj_xent*)malloc((size_t)c->E * sizeof(mj_xent));
+			memcpy(y->xent, cats_st_raw(st, xi) + sizeof(mj_xhdr), (size_t)c->E * sizeof(mj_xent));
+			if (y->xh.magic != MJ_XMAGIC || (int)y->xh.E != c->E) { fprintf(stderr, "blk.%d.xi: bad header\n", l); return -1; }
+			if (!m->book) {
+				mj_init();
+				if (cats_st_numel(gett(st, "mj_book", 0)) != (int64_t)(sizeof(mj_book) / 4)) { fprintf(stderr, "bad mj_book\n"); return -1; }
+				m->book = (mj_book*)getf(st, "mj_book", 0, 1);
+			}
+		} else {
+			const cats_st_tensor *w13 = gett(st, "blk.%d.w13", l), *w2 = gett(st, "blk.%d.w2", l);
+			y->xtype = w13->dtype; y->xtype2 = w2->dtype;
+			y->w13 = cats_st_raw(st, w13); y->w2 = cats_st_raw(st, w2);
+			y->w13_rb = (size_t)cats_st_bytes(y->xtype, w13->shape[1]);
+			y->w2_rb = (size_t)cats_st_bytes(y->xtype2, w2->shape[1]);
+		}
 		y->wr = getf(st, "blk.%d.wr", l, 1); y->sink = getf(st, "blk.%d.sink", l, 1);
 		y->qscale = getf(st, "blk.%d.qscale", l, 1); y->rscale = getf(st, "blk.%d.rscale", l, 1);
 		y->relproj = getf(st, "blk.%d.relproj", l, 1);
@@ -373,6 +416,7 @@ static int load_model(model_t *m, const char *path, int ctx, int passes, int B, 
 	A(blocks, (size_t)MAX_BLOCKS * Bs * H); A(prev_blocks, (size_t)MAX_BLOCKS * Bs * H); A(msgs, Bs * 4 * H);
 	A(stack, Bs * (MAX_BLOCKS + 1) * H); A(gin, Bs * 2 * H);
 	A(thr_score, (size_t)m->nth * (m->ctxmax + 1)); A(thr_rel, (size_t)m->nth * (c->rel_extent > c->window ? c->rel_extent : c->window));
+	A(mj_xr, Bs * H); A(mj_yr, Bs * H);
 	A(xg, Bs * H); A(egu, Bs * 2 * c->I); A(eact, Bs * c->I); A(eout, Bs * H); A(logits, c->V); A(ex_w, Bs * MAX_TOPK);
 #undef A
 	m->ex_idx = (int*)calloc(Bs * MAX_TOPK, sizeof(int));
@@ -864,7 +908,8 @@ static void moe_batch(model_t *m, int l, int nt, float *out, const float *x)
 			cache_fetch(m, l, y, want, nw, m->eslot);
 			if (nt == 1 && opt_prefetch > 0 && pr_for >= 0) cache_speculate(m, pr_for, pr_top, opt_prefetch < 2 * K ? opt_prefetch : 2 * K);
 			for (int j = 0; j < nw; j++) m->eslot_of[want[j]] = m->eslot[j];
-		} else prefetch_experts(m, y, want, nw);
+		} else if (y->mj) prefetch_mj(m, y, want, nw);
+		else prefetch_experts(m, y, want, nw);
 		t_pre += tick() - tp;
 #ifdef CATS_HAVE_QGEMM_NEON
 		const int dec_ok = qk_4x1(y->xtype) && qk_4x1(y->xtype2);
@@ -888,8 +933,15 @@ static void moe_batch(model_t *m, int l, int nt, float *out, const float *x)
 		double tg_ = tick();
 		const uint8_t *W13 = y->w13, *W2 = y->w2;
 		long r13 = (long)e * 2 * I, r2 = (long)e * H;
-		if (m->cbuf) { W13 = m->cbuf + (size_t)m->eslot_of[e] * m->cslot; W2 = W13 + m->c13; r13 = r2 = 0; }
-		gemm_rows(y->xtype, m->egu, m->xg, W13, y->w13_rb, r13, H, 2 * I, cnt);
+		mj_mat mw[3];
+		if (y->mj) {		// gate and up land in egu as [token][gate | up], like the dense rows of the other formats
+			mj_expert_bind(mw, y->xe, &y->xh, y->xent, e, H, I, m->book);
+			mj_matmul(&mw[0], m->egu, 2 * I, m->xg, H, cnt, m->mj_xr, m->mj_yr);
+			mj_matmul(&mw[1], m->egu + I, 2 * I, m->xg, H, cnt, m->mj_xr, m->mj_yr);
+		} else {
+			if (m->cbuf) { W13 = m->cbuf + (size_t)m->eslot_of[e] * m->cslot; W2 = W13 + m->c13; r13 = r2 = 0; }
+			gemm_rows(y->xtype, m->egu, m->xg, W13, y->w13_rb, r13, H, 2 * I, cnt);
+		}
 		t_w13 += tick() - tg_;
 		#pragma omp parallel for schedule(static) if((long)cnt * I > 4096)
 		for (int i = 0; i < cnt; i++) {
@@ -900,7 +952,8 @@ static void moe_batch(model_t *m, int l, int nt, float *out, const float *x)
 			}
 		}
 		tg_ = tick();
-		gemm_rows(y->xtype2, m->eout, m->eact, W2, y->w2_rb, r2, I, H, cnt);
+		if (y->mj) mj_matmul(&mw[2], m->eout, H, m->eact, I, cnt, m->mj_xr, m->mj_yr);
+		else gemm_rows(y->xtype2, m->eout, m->eact, W2, y->w2_rb, r2, I, H, cnt);
 		t_w2 += tick() - tg_;
 		for (int i = 0; i < cnt; i++) {
 			const float w = m->ex_w[(size_t)tk[i] * MAX_TOPK + sl[i]];
@@ -1201,6 +1254,7 @@ int main(int argc, char **argv)
 	if (getenv("INKLING_TRACE")) trace_f = fopen(getenv("INKLING_TRACE"), "wb");
 	double t0 = now_ms();
 	if (load_model(&M, mp, ctx, passes, batch, topk)) return 1;
+	if (M.L[0].mj) opt_cache_mb = 0;	// Majorana experts are read straight from the mapping (1-4 MB each, see prefetch_mj)
 	if (opt_cache_mb < 0) { opt_cache_mb = auto_cache_mb(&M); if (verbose && opt_cache_mb) fprintf(stderr, "experts exceed memory: automatic expert cache %d MB\n", opt_cache_mb); }
 	if (verbose) fprintf(stderr, "dense weights in memory: %.0f MB\n", pinned_bytes / 1048576.0);
 	if (verbose) fprintf(stderr, "loaded in %.0f ms: %d layers, %d experts, loop [%d,%d) x %d, ctx %d\n", now_ms() - t0, M.c.NL, M.c.E, M.c.loop_start, M.c.loop_end, M.passes, ctx);

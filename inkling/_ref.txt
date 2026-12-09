@@ -1,0 +1,3 @@
+./inkling -m /run/media/root/Samsung_T7/_AI/inkling-q4.safetensors -p '空が青い理由を一文で説明して。'
+./inkling -m /run/media/root/Samsung_T7/_AI/inkling-q4.safetensors --think -p '空が青い理由を一文で説明して。'
+OMP_WAIT_POLICY=PASSIVE ./inkling -m majorana.safetensors -p "こんにちは" --threads 12 -v

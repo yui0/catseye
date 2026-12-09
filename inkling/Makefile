@@ -27,13 +27,21 @@ OMP_FLAGS := $(if $(filter 1,$(OPENMP)),-fopenmp,)
 endif
 HEADERS := ../catseye.h ../catseye_data.h
 
-all: inkling inkling_quantize
+all: inkling inkling_quantize majorana_quantize
 
-inkling: inkling.c openai_adapter.h ../catseye_openai.h $(HEADERS)
+inkling: inkling.c majorana.h openai_adapter.h ../catseye_openai.h $(HEADERS)
 	$(CC) $(CFLAGS) $(OMP_FLAGS) -o $@ inkling.c $(LDLIBS)
 
 inkling_quantize: quantize.c $(HEADERS)
 	$(CC) $(CFLAGS) $(OMP_FLAGS) -o $@ quantize.c $(LDLIBS)
+
+majorana_quantize: majorana_quantize.c majorana.h $(HEADERS)
+	$(CC) $(CFLAGS) $(OMP_FLAGS) -o $@ majorana_quantize.c $(LDLIBS)
+
+# Majorana kernels vs decode.py: make test-majorana DECODE_PY=decode.py PACKED=Majorana-1 (needs python3 + torch)
+test-majorana: tests/mj_test.c majorana.h
+	$(CC) $(CFLAGS) $(OMP_FLAGS) -o tests/mj_test tests/mj_test.c $(LDLIBS)
+	tests/mj_test $(PACKED)/packed/experts/L00.safetensors $(PACKED)/packed/experts/codebook.safetensors gate v4_100 3 /tmp/mj && python3 -P tests/check_majorana.py $(DECODE_PY) $(PACKED) 0 gate v4_100 3 /tmp/mj
 
 # tiny random model vs PyTorch (no download); test-tokenizer needs the real tokenizer.json: make test-tokenizer MODEL_DIR=...
 test: all
@@ -44,6 +52,6 @@ test-tokenizer: tests/tok_dump.c $(HEADERS)
 	python3 tests/check_tokenizer.py $(MODEL_DIR)
 
 clean:
-	rm -f inkling inkling_quantize tests/tok_dump tests/kernel_test
+	rm -f inkling inkling_quantize majorana_quantize tests/tok_dump tests/kernel_test tests/mj_test tests/mj_bench
 
-.PHONY: all clean test test-tokenizer
+.PHONY: all clean test test-tokenizer test-majorana

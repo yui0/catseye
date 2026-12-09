@@ -87,3 +87,15 @@ On macOS, the expert cache is sized from the memory available at startup, so clo
 ## Tests
 
 `make test` checks the SIMD kernels and compares inference on a small generated checkpoint with a PyTorch reference. It needs Python, PyTorch, NumPy, and `safetensors`. `make test-tokenizer MODEL_DIR=Inkling-2-Mini` checks the tokenizer against Hugging Face `tokenizers` using the downloaded tokenizer file.
+
+## Majorana-1 (1.716 bits per weight)
+
+`inkling` also runs [Majorana-1](https://huggingface.co/SyzygyResearch/Majorana-1), Inkling-2-Mini quantized to 1.716 bits per weight with trellis-coded quantization. `majorana_quantize` turns the repo into one file. The experts (89% of the weights) stay in their packed form, regrouped per expert. `inkling` expands one 16x16 tile at a time inside the matrix product, so no expert is ever materialized and only the dense weights (about 0.9 GB) must stay in memory. The file is memory-mapped, so an 8 GB Mac pages in just the experts a token routes to.
+
+```sh
+hf download SyzygyResearch/Majorana-1 --local-dir Majorana-1 --exclude "assets/*"
+./majorana_quantize -i Majorana-1 -o majorana.safetensors       # about 6.4 GB, takes under a minute
+OMP_WAIT_POLICY=PASSIVE ./inkling -m majorana.safetensors -p "Explain why the sky is blue in one sentence." --threads 12 -v
+```
+
+Attention matrices are stored as Q8_0 (`-a`), the embedding and output tables as Q4_0 (`-e`). The converter generates each tensor as it writes, so it needs little RAM. Add `--effort low` and a small `-c` on an 8 GB machine. Decoding was checked against the reference `decode.py` (`make test-majorana`, `tests/check_majorana_dense.py`); on an Intel Xeon E5-2697 v2 with 12 threads it generates 1.3 tok/s. I could not run it on Apple silicon.
