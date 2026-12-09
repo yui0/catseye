@@ -4712,6 +4712,7 @@ static inline void cats_gemm_nt_q2_0(float *c, const float *x, const uint8_t *w,
 #define CATS_ST_Q4_0	3		// shape = logical [rows, cols]; rows are cats_q4_0 encoded
 #define CATS_ST_Q8_0	4		// shape = logical [rows, cols]; rows are cats_q8_0w encoded (GGUF Q8_0 blocks)
 #define CATS_ST_Q3_0	5		// shape = logical [rows, cols]; rows are cats_q3_0 encoded (3.5 bits per weight)
+#define CATS_ST_MJ	7		// shape = logical [rows, cols]; one trellis-coded record (inkling/majorana.h), read by mj_matmul
 #define CATS_ST_Q2_0	6		// shape = logical [rows, cols]; rows are cats_q2_0 encoded (2.5 bits per weight)
 typedef struct {
 	char name[192];
@@ -4781,7 +4782,8 @@ static inline int cats_st_parse(cats_st *s, const char *j, size_t n)
 				d++;
 				t->dtype = !strncmp(d, "F32", 3) ? CATS_ST_F32 : !strncmp(d, "BF16", 4) ? CATS_ST_BF16 :
 					   !strncmp(d, "F16", 3) ? CATS_ST_F16 : !strncmp(d, "Q4_0", 4) ? CATS_ST_Q4_0 :
-					   !strncmp(d, "Q8_0", 4) ? CATS_ST_Q8_0 : !strncmp(d, "Q3_0", 4) ? CATS_ST_Q3_0 : !strncmp(d, "Q2_0", 4) ? CATS_ST_Q2_0 : -1;
+					   !strncmp(d, "Q8_0", 4) ? CATS_ST_Q8_0 : !strncmp(d, "Q3_0", 4) ? CATS_ST_Q3_0 : !strncmp(d, "Q2_0", 4) ? CATS_ST_Q2_0 :
+					   !strncmp(d, "MJ", 2) ? CATS_ST_MJ : -1;
 			} else if (!strncmp(j + p, "\"shape\"", 7)) {
 				const char *d = (const char*)memchr(j + p + 7, '[', i - (p + 7));
 				if (!d) return -1;

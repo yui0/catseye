@@ -357,6 +357,32 @@ static inline size_t mj_expert_bytes(const mj_xent *x, int e, int H, int I)	// s
 	return o;
 }
 
+// One row of a matrix whose output rotation block is 16 (embedding tables): decodes the 16 rows of its tile row, rotates
+// them back and keeps one. out: n floats. Costs 16 * n weights, so a token lookup is a fraction of a millisecond.
+static void mj_row_f32(const mj_mat *W, int row, float *out)
+{
+	const int n = W->n, cb = n / MJ_TILE, rb = W->m / MJ_TILE, nw = mj_words(W->code), r0 = row / 16, ri = row % 16;
+	float *F = (float*)malloc((size_t)16 * n * sizeof(float)), tl[256];
+	for (int c = 0; c < cb; c++) {
+		mj_tile(tl, W->tr + ((size_t)r0 * cb + c) * nw * 2, W->code, W->tab);
+		const float gm = cats_half_to_float(mj_ld16(W->gamma + 2 * mj_wave(r0, c, rb, cb))) * W->ws;
+		for (int i = 0; i < 16; i++) for (int j = 0; j < 16; j++) F[(size_t)i * n + c * 16 + j] = tl[j * 16 + i] * gm;
+	}
+	for (int i = 0; i < 16; i++) {
+		float *r = F + (size_t)i * n;
+		mj_rot(r, n, W->rin, 0);
+		for (int j = 0; j < n; j++) r[j] *= mj_sign(W->su, j);
+	}
+	const float sv = mj_sign(W->sv, row);
+	for (int j = 0; j < n; j++) {
+		float col[16];
+		for (int i = 0; i < 16; i++) col[i] = F[(size_t)i * n + j];
+		mj_rot_block(col, 16, 0);
+		out[j] = col[ri] * sv;
+	}
+	free(F);
+}
+
 //---------------------------------------------------------
 // Whole-matrix decoding (converter only): out [m][n]. fp16 = the dense (attention) variant, which rounds SV * ws to half.
 #ifdef MJ_FULL

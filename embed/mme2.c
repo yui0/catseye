@@ -20,6 +20,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "mme2_embed.h"
+#include "mj_encode.h"
+#include "mj_book_data.h"
 #include "mme2_tokenizer.h"
 
 typedef struct {
@@ -153,31 +155,63 @@ static int by_score(const void *a, const void *b)
 
 // ---- quantize: model.safetensors (bf16) -> Q4_0 / Q3_0 safetensors ------------------------------------
 
-static const char *dtype_name(int d) { return d == CATS_ST_F32 ? "F32" : d == CATS_ST_F16 ? "F16" : "BF16"; }
+static const char *dtype_name(int d) { return d == CATS_ST_F32 ? "F32" : d == CATS_ST_F16 ? "F16" : d == CATS_ST_Q4_0 ? "Q4_0" : d == CATS_ST_Q3_0 ? "Q3_0" : d == CATS_ST_Q2_0 ? "Q2_0" : "BF16"; }
 
 // 2-D matrices whose input dim is a multiple of 32 become Q4_0 (or Q3_0, 3.5 bit); norms, scalars and the 4-D patch
 // convolution keep their dtype. The video encoder is dropped (not ported); drop_text / drop_vision remove a tower.
 // refine > 0 searches a better scale per block (slower, lower error).
-static int quantize_model(const char *dir, const char *out_path, int refine, const char *keep, int q3_all, const char *q3_words, int drop_text, int drop_vision, int q2_all, const char *q2_words)
+static int quantize_model(const char *dir, const char *out_path, int refine, const char *keep, int q3_all, const char *q3_words, int drop_text, int drop_vision, int q2_all, const char *q2_words, double xrate, int x_one, const char *q4_words)
 {
 	char in_path[1024];
 	snprintf(in_path, sizeof in_path, "%s/model.safetensors", dir);
 	cats_st st;
 	if (cats_st_open(&st, in_path)) { fprintf(stderr, "mme2: cannot open %s\n", in_path); return -1; }
-	cats_st_entry *e = (cats_st_entry*)calloc((size_t)st.count, sizeof(*e));
-	void **owned = (void**)calloc((size_t)st.count, sizeof(void*));
+	cats_st_entry *e = (cats_st_entry*)calloc((size_t)st.count + 1, sizeof(*e));
+	void **owned = (void**)calloc((size_t)st.count + 1, sizeof(void*));
 	int n = 0, nq = 0;
 	uint64_t before = 0, after = 0;
+	mj_book *book = NULL;
+	if (xrate > 0) {	// trellis coding (-X): the code tables travel with the file
+		book = (mj_book*)malloc(sizeof(mj_book));
+		mj_init();
+		mj_book_build(book, mj_t256_f16, mj_tlo);
+	}
 	for (int i = 0; i < st.count; i++) {
 		const cats_st_tensor *t = &st.tensor[i];
 		if (!strncmp(t->name, "temporal_encoder.", 17)) continue;
 		if (drop_text && !strncmp(t->name, "text_model.", 11)) continue;
 		if (drop_vision && !strncmp(t->name, "vision_model.", 13)) continue;
-		if (t->dtype < 0 || t->dtype == CATS_ST_Q4_0 || t->dtype == CATS_ST_Q3_0 || t->dtype == CATS_ST_Q2_0) { fprintf(stderr, "mme2: %s: unsupported dtype\n", t->name); return -1; }
+		if (t->dtype < 0 || ((t->dtype == CATS_ST_Q4_0 || t->dtype == CATS_ST_Q3_0 || t->dtype == CATS_ST_Q2_0 || t->dtype == CATS_ST_MJ) && xrate <= 0)) { fprintf(stderr, "mme2: %s: unsupported dtype\n", t->name); return -1; }
 		cats_st_entry *x = &e[n];
 		x->name = t->name; x->ndim = t->ndim; memcpy(x->shape, t->shape, sizeof x->shape);
 		before += t->end - t->begin;
-		int matrix = t->ndim == 2 && t->shape[1] % CATS_Q4_0_BLOCK == 0;
+		int matrix = t->ndim == 2 && t->shape[1] % CATS_Q4_0_BLOCK == 0 && t->dtype != CATS_ST_MJ;
+		if (matrix && xrate > 0) {		// -X: trellis-code every matrix, except the names of -Q (Q4_0) and -K (kept)
+			int trl = 1;
+			const char *lists[2] = { q4_words, keep };
+			for (int li = 0; li < 2; li++) if (lists[li]) {
+				char list[512];
+				snprintf(list, sizeof list, "%s", lists[li]);
+				for (char *w = strtok(list, ","); w; w = strtok(NULL, ",")) if (strstr(t->name, w)) trl = 0;
+			}
+			if (trl && t->shape[1] % 256 == 0) {
+				const int rows = (int)t->shape[0], cols = (int)t->shape[1], mp = (rows + 15) / 16 * 16;
+				const int embed = strstr(t->name, "embed_tokens") != NULL;	// looked up row by row: rotate only within 16 rows
+				const int code = mj_code_from_rate(xrate, x_one);
+				float *f = (float*)malloc((size_t)rows * cols * sizeof(float));
+				if (code < 0 || !f || cats_st_read_f32(&st, t, f)) { fprintf(stderr, "mme2: bad -X rate or tensor %s\n", t->name); return -1; }
+				uint8_t *rec; size_t rb;
+				const double t0 = now();
+				const double err = mj_encode(f, rows, cols, code, mj_block_for(cols, 1024), embed ? 16 : mj_block_for(mp, 1024), book, &rec, &rb, 1 + (uint32_t)n);
+				free(f);
+				if (err < 0) { fprintf(stderr, "mme2: cannot trellis-code %s\n", t->name); return -1; }
+				fprintf(stderr, "mme2: %-56s %5d x %-5d %6.1f MB  SQNR %5.2f dB  %.0f s\n", t->name, rows, cols, rb / 1e6, -10 * log10(err > 0 ? err : 1e-12), now() - t0);
+				x->dtype = "MJ"; x->data = rec; x->bytes = rb; owned[n] = rec;
+				nq++; after += rb; n++;
+				continue;
+			}
+			if (t->dtype == CATS_ST_Q4_0) { x->dtype = "Q4_0"; x->data = cats_st_raw(&st, t); x->bytes = t->end - t->begin; after += x->bytes; n++; continue; }
+		}
 		if (matrix && keep) {	// -K a,b : leave tensors whose name contains any of these words in their original dtype
 			char list[512];
 			snprintf(list, sizeof list, "%s", keep);
@@ -217,6 +251,7 @@ static int quantize_model(const char *dir, const char *out_path, int refine, con
 		after += x->bytes;
 		n++;
 	}
+	if (book) { e[n].name = "mj_book"; e[n].dtype = "F32"; e[n].ndim = 1; e[n].shape[0] = sizeof(mj_book) / 4; e[n].data = book; e[n].bytes = sizeof(mj_book); n++; }
 	int rc = cats_st_write(out_path, e, n, "cats-q4_0");
 	fprintf(stderr, "mme2: %d tensors (%d quantized), %.0f MB -> %.0f MB\n", n, nq, before / 1e6, after / 1e6);
 	for (int i = 0; i < n; i++) free(owned[i]);
@@ -244,6 +279,8 @@ static void usage(const char *p)
 		"  -2       quantize: Q2_0 (2.5 bit)\n"
 		"  -Z a,b   quantize: Q2_0 only for tensors whose name contains a or b (the rest follow -3 / Q4_0)\n"
 		"  -F       quantize: plain GGML scales (faster, larger error)\n"
+		"  -X RATE  quantize: trellis coding (see mj_encode.h), RATE bits per weight 0.5 .. 2.5 in steps of 0.25; with -1, RATE 1..4 and one weight per state\n"
+		"  -Q a,b   quantize with -X: tensors whose name contains a or b stay Q4_0 (an input that is already Q4_0 is copied)\n"
 		"  -V / -T  quantize: drop the vision tower / the text tower\n"
 		"  -K a,b   quantize: keep tensors whose name contains a or b unquantized (e.g. embed_tokens)\n"
 		"  -j N     threads (default: physical cores, or OMP_NUM_THREADS)\n"
@@ -254,9 +291,10 @@ static void usage(const char *p)
 int main(int argc, char **argv)
 {
 	int show = MME2_OUT_DIM, top = 10, force_text = 0, threads = 0, fast_q = 0, q3 = 0, q2 = 0, drop_text = 0, drop_vision = 0, c;
-	const char *keep_list = NULL, *tokpath = NULL, *q3_list = NULL, *q2_list = NULL;
+	const char *keep_list = NULL, *tokpath = NULL, *q3_list = NULL, *q2_list = NULL, *q4_list = NULL;
+	double xrate = 0; int x_one = 0;
 	opterr = 1;
-	while ((c = getopt(argc, argv, "m:k:s:n:N:C:j:K:W:Z:tvF32VT")) != -1) {
+	while ((c = getopt(argc, argv, "m:k:s:n:N:C:j:K:W:Z:X:Q:1tvF32VT")) != -1) {
 		switch (c) {
 		case 'm': g.model_dir = optarg; break;
 		case 'k': tokpath = optarg; break;
@@ -270,6 +308,9 @@ int main(int argc, char **argv)
 		case '3': q3 = 1; break;
 		case '2': q2 = 1; break;
 		case 'Z': q2_list = optarg; break;
+		case 'X': xrate = atof(optarg); break;
+		case 'Q': q4_list = optarg; break;
+		case '1': x_one = 1; break;
 		case 'V': drop_vision = 1; break;
 		case 'T': drop_text = 1; break;
 		case 'K': keep_list = optarg; break;
@@ -287,7 +328,7 @@ int main(int argc, char **argv)
 	cats_set_threads(threads);
 	const char *cmd = argv[optind++];
 	if (!strcmp(cmd, "quantize") && optind < argc)
-		return quantize_model(g.model_dir, argv[optind], !fast_q, keep_list, q3, q3_list, drop_text, drop_vision, q2, q2_list) ? 1 : 0;
+		return quantize_model(g.model_dir, argv[optind], !fast_q, keep_list, q3, q3_list, drop_text, drop_vision, q2, q2_list, xrate, x_one, q4_list) ? 1 : 0;
 	cache_load();
 	int rc = 0;
 	if (!strcmp(cmd, "vec") && optind < argc) {

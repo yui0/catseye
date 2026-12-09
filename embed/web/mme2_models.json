@@ -50,5 +50,35 @@
     "model": "models/mme2_txt_small/model.safetensors",
     "tokenizer": "models/mme2_txt_small/tokenizer.mm2t",
     "note": "14層→3層に蒸留、語彙 約3.6万語。画像の蒸留版と組み合わせて使う。"
+  },
+  {
+    "id": "img-small-x25",
+    "kind": "image",
+    "name": "画像 蒸留版 トレリス2.5bit（約43MB）",
+    "model": "models/mme2_img_small_x25/model.safetensors",
+    "note": "img-small を 2.5bit のトレリス符号化で再量子化（mme2 quantize -X 2.5）。img-small とのコサイン 平均0.967。画像の長辺は224で使う。"
+  },
+  {
+    "id": "txt-small-x25",
+    "kind": "text",
+    "name": "文章 蒸留版 トレリス2.5bit（日英、約56MB）",
+    "model": "models/mme2_txt_small_x25/model.safetensors",
+    "tokenizer": "models/mme2_txt_small_x25/tokenizer.mm2t",
+    "note": "txt-small を 2.5bit で再量子化。txt-small とのコサイン 平均0.973。画像のトレリス版と合わせて約100MB（画像43+文章56）。"
+  },
+  {
+    "id": "img-small-x20",
+    "kind": "image",
+    "name": "画像 蒸留版 トレリス2.0bit（約36MB）",
+    "model": "models/mme2_img_small_x20/model.safetensors",
+    "note": "mme2 quantize -X 2.0。img-small とのコサイン 平均0.944、類似度の相関は2.5bitと同じ0.981。"
+  },
+  {
+    "id": "txt-small-x20",
+    "kind": "text",
+    "name": "文章 蒸留版 トレリス2.0bit（日英、約46MB）",
+    "model": "models/mme2_txt_small_x20/model.safetensors",
+    "tokenizer": "models/mme2_txt_small_x20/tokenizer.mm2t",
+    "note": "txt-small とのコサイン 平均0.934、類似度の相関0.939。2.5bit（56MB）より明確に劣る。"
   }
 ]

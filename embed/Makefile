@@ -15,8 +15,11 @@ eg2e: eg2e.c eg2_embed.h eg2_tokenizer.h ../catseye.h ../catseye_data.h ../cats_
 	$(CC) $(CFLAGS) $(GPU_FLAGS) $(WARN) -o $@ eg2e.c $(LDLIBS) $(GPU_LIBS)
 
 # mme2: Mistral-Multimodal-Embed-1B (see README.mme2.md)
-mme2: mme2.c mme2_embed.h mme2_tokenizer.h ../catseye.h
+mme2: mme2.c mme2_embed.h mme2_tokenizer.h mj_encode.h mj_book_data.h ../inkling/majorana.h ../catseye.h
 	$(CC) $(CFLAGS) $(WARN) -o $@ mme2.c $(LDLIBS)
+
+mj_test: mj_test.c mj_encode.h ../inkling/majorana.h ../catseye.h
+	$(CC) $(CFLAGS) -march=native -o $@ mj_test.c $(LDLIBS)
 
 # tokenizer check:  ./test_tok tok.mm2t < lines.txt   (compare with tools/mme2_reference.py's tokenizers output)
 test_tok: test_tok.c mme2_tokenizer.h
@@ -50,13 +53,13 @@ MME2_FLAGS = -O3 -msimd128 -Wno-comment -Wno-unused-function mme2_web.c \
 	-s EXPORTED_RUNTIME_METHODS='["ccall","cwrap","FS","HEAPU8","HEAPF32","UTF8ToString","stringToUTF8"]' \
 	-s EXPORTED_FUNCTIONS='["_malloc","_free"]' -s ENVIRONMENT=web,worker,node -s FILESYSTEM=1
 web-mme2: mme2_web.js mme2_web_mt.js
-mme2_web.js: mme2_web.c mme2_embed.h mme2_tokenizer.h ../catseye.h
+mme2_web.js: mme2_web.c mme2_embed.h mme2_tokenizer.h ../inkling/majorana.h ../catseye.h
 	emcc $(MME2_FLAGS) -o $@
-mme2_web_mt.js: mme2_web.c mme2_embed.h mme2_tokenizer.h ../catseye.h
+mme2_web_mt.js: mme2_web.c mme2_embed.h mme2_tokenizer.h ../inkling/majorana.h ../catseye.h
 	emcc $(MME2_FLAGS) -pthread -s PTHREAD_POOL_SIZE=$(WEB_THREADS) -o $@
 
 clean:
-	rm -f mme2 test_tok mme2_web.js mme2_web.wasm mme2_web_mt.js mme2_web_mt.wasm mme2_web_mt.worker.js
+	rm -f mme2 mj_test test_tok mme2_web.js mme2_web.wasm mme2_web_mt.js mme2_web_mt.wasm mme2_web_mt.worker.js
 	rm -f eg2e test_ref eg2e_web.js eg2e_web.wasm eg2e_web_mt.js eg2e_web_mt.wasm eg2e_web_mt.worker.js
 
 .PHONY: all test clean web web-mme2

@@ -23,6 +23,8 @@
 #include "../catseye.h"
 #undef CATS_INFER_ONLY
 #undef CATS_NO_ALLOC_MACROS
+#define MJ_FULL
+#include "../inkling/majorana.h"
 
 #define MME2_OUT_DIM		1024
 #define MME2_TEXT_DIM		1792
@@ -55,6 +57,7 @@ typedef struct {
 	const cats_st_tensor *embed_tokens, *text_proj, *merge, *vis_proj;
 	float *text_norm, *ln_pre, *pre_mm_norm, *contrastive_norm;
 	float *patch_w;						// [1024][3*14*14], channel-major like the conv weight
+	mj_book *book;						// lookup tables of the trellis code (tensor mj_book), when the file has trellis-coded tensors
 	float logit_scale;					// exp() of it scales cosine similarities in the original model (0 if absent)
 } mme2_model;
 
@@ -110,7 +113,7 @@ static void mme2_free(mme2_model *m)
 {
 	for (int i = 0; i < MME2_TEXT_LAYERS; i++) { free(m->text[i].in_ln); free(m->text[i].post_ln); }
 	for (int i = 0; i < MME2_VIS_LAYERS; i++) { free(m->vis[i].in_ln); free(m->vis[i].post_ln); }
-	free(m->text_norm); free(m->ln_pre); free(m->pre_mm_norm); free(m->contrastive_norm); free(m->patch_w);
+	free(m->book); free(m->text_norm); free(m->ln_pre); free(m->pre_mm_norm); free(m->contrastive_norm); free(m->patch_w);
 	cats_st_close(&m->st);
 	memset(m, 0, sizeof(*m));
 }
@@ -141,6 +144,14 @@ static int mme2_load_tensors(mme2_model *m, const char *what)
 		m->has_vision = 1;
 	}
 	if (!m->has_text && !m->has_vision) { fprintf(stderr, "mme2: no text or vision tower in %s\n", what); goto fail_quiet; }
+	for (int i = 0; i < m->st.count; i++) if (m->st.tensor[i].dtype == CATS_ST_MJ) {	// trellis-coded tensors need their tables
+		const cats_st_tensor *bt = cats_st_find(&m->st, "mj_book");
+		if (!bt || bt->end - bt->begin != sizeof(mj_book)) { fprintf(stderr, "mme2: trellis tensors without mj_book in %s\n", what); goto fail_quiet; }
+		m->book = (mj_book*)malloc(sizeof(mj_book));
+		memcpy(m->book, cats_st_raw(&m->st, bt), sizeof(mj_book));
+		mj_init();
+		break;
+	}
 	float *ls = cats_st_get_f32(&m->st, "logit_scale", 1);
 	if (ls) { m->logit_scale = ls[0]; free(ls); }
 	return 0;
@@ -168,9 +179,46 @@ static int mme2_load_mem(mme2_model *m, const void *buf, size_t size)
 
 // ---- shared pieces -------------------------------------------------------------------------
 
+// A trellis-coded matrix (CATS_ST_MJ): few tokens go through the tile-by-tile product (nothing is materialized); a long
+// sequence (an image) decodes the matrix once into a float buffer and uses the blocked GEMM, which then costs the same as a dense one.
+static int mme2_mj_bind(const mme2_model *m, const cats_st_tensor *w, mj_mat *W)
+{
+	const int rows = (int)w->shape[0], n = (int)w->shape[1], mp = (rows + 15) / 16 * 16;
+	const uint8_t *r = cats_st_raw(&m->st, w);
+	if (!m->book || r[0] == 0xFF || w->end - w->begin != mj_rec_bytes(r[0], mp, n)) return -1;
+	mj_rec_bind(W, r, mp, n, 1 << r[1], 1 << r[2], m->book);
+	return 0;
+}
 static inline int mme2_mm(float *c, const float *x, const mme2_model *m, const cats_st_tensor *w, size_t n)
 {
-	return cats_st_gemm_nt(c, x, &m->st, w, n, NULL);
+	if (w->dtype != CATS_ST_MJ) return cats_st_gemm_nt(c, x, &m->st, w, n, NULL);
+	mj_mat W;
+	if (mme2_mj_bind(m, w, &W)) return -1;
+	const size_t rows = (size_t)w->shape[0], in = (size_t)w->shape[1];
+	int rc = -1;
+	if (n >= 48) {
+		float *full = (float*)malloc((size_t)W.m * in * sizeof(float));
+		if (full) { mj_decode_full(&W, full, 0); cats_gemm_nt(c, x, full, n, in, rows, NULL); rc = 0; }
+		free(full);
+	} else {
+		float *xr = (float*)malloc(n * in * sizeof(float)), *yr = (float*)malloc(n * (size_t)W.m * sizeof(float)), *y = (float*)malloc(n * (size_t)W.m * sizeof(float));
+		if (xr && yr && y) {
+			mj_matmul(&W, y, W.m, x, (int)in, (int)n, xr, yr);
+			for (size_t t = 0; t < n; t++) memcpy(c + t * rows, y + t * W.m, rows * sizeof(float));
+			rc = 0;
+		}
+		free(xr); free(yr); free(y);
+	}
+	return rc;
+}
+// one row of a [rows][cols] tensor of any type (the token embedding table)
+static int mme2_row(const mme2_model *m, const cats_st_tensor *w, int64_t row, float *dst)
+{
+	if (w->dtype != CATS_ST_MJ) return cats_st_read_row_f32(&m->st, w, row, dst);
+	mj_mat W;
+	if (mme2_mj_bind(m, w, &W) || W.rout != 16) return -1;
+	mj_row_f32(&W, (int)row, dst);
+	return 0;
 }
 static void mme2_rms_rows(float *dst, const float *src, const float *w, size_t rows, unsigned d)
 {
@@ -228,7 +276,7 @@ static int mme2_embed_text_ids(const mme2_model *m, const int *ids, size_t t, fl
 	int rc = -1;
 	if (!x || !pos || !cs || !sn || !h) goto done;
 	for (size_t i = 0; i < t; i++) {
-		if (ids[i] < 0 || ids[i] >= m->embed_tokens->shape[0] || cats_st_read_row_f32(&m->st, m->embed_tokens, ids[i], x + i * D)) goto done;
+		if (ids[i] < 0 || ids[i] >= m->embed_tokens->shape[0] || mme2_row(m, m->embed_tokens, ids[i], x + i * D)) goto done;
 		pos[i] = (float)i;
 	}
 	cats_rope_table_pairs(cs, sn, pos, t, hd, MME2_TEXT_THETA);
