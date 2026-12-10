@@ -119,10 +119,68 @@ static int mj_code_from_rate(double rate, int one_weight)
 }
 static int mj_block_for(int n, int cap) { int b = n & -n; return b > cap ? cap : b; }	// largest power of two dividing n
 
+// Error feedback (GPTQ / LDLQ style, one 16-column tile at a time). H = E[x x^T] of the layer input (n x n, original domain) is
+// carried into the rotated domain, H' = M^T H M with M = diag(SU) Rin; then U = upper Cholesky factor of (H' + damp*mean(diag)*I)^-1.
+// After a tile column b is coded with error E, the columns to its right take W_rest -= E Ubb^-1 U[b, rest]: the later tiles
+// compensate what the earlier ones got wrong in the directions the layer input really uses. Returns U [n][n] or NULL.
+static float *mj_feedback_u(const float *H, int n, const uint8_t *su, int rin, double damp)
+{
+	float *B = (float*)malloc((size_t)n * n * sizeof(float));
+	if (!B) return NULL;
+	memcpy(B, H, (size_t)n * n * sizeof(float));
+	for (int pass = 0; pass < 2; pass++) {
+		#pragma omp parallel for schedule(static)
+		for (int i = 0; i < n; i++) {
+			float *r = B + (size_t)i * n;
+			for (int j = 0; j < n; j++) r[j] *= mj_sign(su, j);
+			mj_rot(r, n, rin, 1);
+		}
+		if (pass == 0) for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) { const float t = B[(size_t)i * n + j]; B[(size_t)i * n + j] = B[(size_t)j * n + i]; B[(size_t)j * n + i] = t; }
+	}
+	double md = 0;
+	for (int i = 0; i < n; i++) md += B[(size_t)i * n + i];
+	md = md / n * damp + 1e-12;
+	double *L = (double*)malloc((size_t)n * n * sizeof(double));
+	if (!L) { free(B); return NULL; }
+	#pragma omp parallel for schedule(static)
+	for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) L[(size_t)i * n + j] = B[(size_t)(n - 1 - i) * n + (n - 1 - j)] + (i == j ? md : 0.0);
+	for (int j = 0; j < n; j++) {		// lower Cholesky of the reversed matrix, in place
+		double d = L[(size_t)j * n + j];
+		for (int k = 0; k < j; k++) d -= L[(size_t)j * n + k] * L[(size_t)j * n + k];
+		d = sqrt(d > 1e-30 ? d : 1e-30);
+		L[(size_t)j * n + j] = d;
+		#pragma omp parallel for schedule(static)
+		for (int i = j + 1; i < n; i++) {
+			double s = L[(size_t)i * n + j];
+			const double *a = L + (size_t)i * n, *b = L + (size_t)j * n;
+			for (int k = 0; k < j; k++) s -= a[k] * b[k];
+			L[(size_t)i * n + j] = s / d;
+		}
+	}
+	double *X = (double*)calloc((size_t)n * n, sizeof(double));	// X[j][i] = (L^-1)[i][j]
+	if (!X) { free(B); free(L); return NULL; }
+	#pragma omp parallel for schedule(dynamic, 8)
+	for (int j = 0; j < n; j++) {
+		double *x = X + (size_t)j * n;
+		x[j] = 1.0 / L[(size_t)j * n + j];
+		for (int i = j + 1; i < n; i++) {
+			const double *l = L + (size_t)i * n;
+			double s = 0;
+			for (int k = j; k < i; k++) s += l[k] * x[k];
+			x[i] = -s / l[i];
+		}
+	}
+	float *U = B;				// reuse: U[i][j] = (L^-1)[n-1-i][n-1-j] = X[n-1-j][n-1-i]
+	#pragma omp parallel for schedule(static)
+	for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) U[(size_t)i * n + j] = j >= i ? (float)X[(size_t)(n - 1 - j) * n + (n - 1 - i)] : 0.0f;
+	free(L); free(X);
+	return U;
+}
+
 // Encodes W [rows][n] (n % 16 == 0) into *rec (malloc'd, *bytes long); rows are padded with zeros to a multiple of 16.
 // rin / rout: rotation blocks (powers of two). Returns the relative error of the encoded matrix (|W - What|^2 / |W|^2, in
 // the rotated domain, which equals the error of the weights) or -1.
-static double mj_encode(const float *W, int rows, int n, int code, int rin, int rout, const mj_book *bk, uint8_t **rec, size_t *bytes, uint32_t seed)
+static double mj_encode_h(const float *W, int rows, int n, int code, int rin, int rout, const mj_book *bk, uint8_t **rec, size_t *bytes, uint32_t seed, const float *H, double damp)
 {
 	const int m = (rows + 15) / 16 * 16, rb = m / 16, cb = n / 16;
 	if (n % 16 || !mj_code_ok(code) || !mj_is_pow2(rin) || !mj_is_pow2(rout) || n % rin || m % rout) return -1;
@@ -183,6 +241,57 @@ static double mj_encode(const float *W, int rows, int n, int code, int rin, int 
 	memcpy(q, sv, (size_t)(m + 7) / 8); q += MJ_PAD((size_t)(m + 7) / 8, 8);
 	uint8_t *tr = q;
 	double err = 0;
+	float *U = H ? mj_feedback_u(H, n, su, rin, damp) : NULL;
+	if (U) {
+		#pragma omp parallel
+		{
+			mj_work wk;
+			mj_work_init(&wk, &cbk);
+			float *tg = (float*)malloc((size_t)cbk.T * cbk.D * sizeof(float)), *Wr = (float*)malloc((size_t)16 * n * sizeof(float));
+			uint16_t st[256], st2[256];
+			const int Hh = 1 << (16 - cbk.TB);
+			#pragma omp for schedule(dynamic, 1) reduction(+:err)
+			for (int r = 0; r < rb; r++) {
+				memcpy(Wr, A + (size_t)r * 16 * n, (size_t)16 * n * sizeof(float));
+				for (int c = 0; c < cb; c++) {
+					const double sc = (double)ws * gf[mj_wave(r, c, rb, cb)];
+					const float inv = (float)(1.0 / sc);
+					for (int i = 0; i < cbk.T; i++) for (int d = 0; d < cbk.D; d++) {
+						const int row = cbk.V4 ? i >> 2 : i >> 4, col = cbk.V4 ? (i & 3) * 4 + d : i & 15;
+						tg[(size_t)i * cbk.D + d] = Wr[(size_t)row * n + c * 16 + col] * inv;
+					}
+					mj_viterbi(&cbk, tg, &wk, -1, st);
+					mj_viterbi(&cbk, tg, &wk, st[cbk.T - 1] & (Hh - 1), st2);
+					mj_pack_tile(&cbk, st2, tr + ((size_t)r * cb + c) * nw * 2);
+					float E[16][16], X[16][16];
+					for (int i = 0; i < cbk.T; i++) for (int d = 0; d < cbk.D; d++) {
+						const int row = cbk.V4 ? i >> 2 : i >> 4, col = cbk.V4 ? (i & 3) * 4 + d : i & 15;
+						const float qv = (float)(cbk.val[d][st2[i]] * sc);
+						const double e0 = (double)A[(size_t)(r * 16 + row) * n + c * 16 + col] - qv;
+						err += e0 * e0;
+						E[row][col] = Wr[(size_t)row * n + c * 16 + col] - qv;
+					}
+					if (c + 1 < cb) {
+						const float *ub = U + (size_t)(c * 16) * n + c * 16;	// Ubb[k][j] = ub[k * n + j]
+						for (int row = 0; row < 16; row++) for (int j = 0; j < 16; j++) {
+							float s = E[row][j];
+							for (int k = 0; k < j; k++) s -= X[row][k] * ub[(size_t)k * n + j];
+							X[row][j] = s / ub[(size_t)j * n + j];
+						}
+						for (int row = 0; row < 16; row++) for (int k = 0; k < 16; k++) {
+							const float x = X[row][k];
+							const float *ur = U + (size_t)(c * 16 + k) * n;
+							float *w = Wr + (size_t)row * n;
+							for (int col = (c + 1) * 16; col < n; col++) w[col] -= x * ur[col];
+						}
+					}
+				}
+			}
+			free(tg); free(Wr);
+			mj_work_free(&wk);
+		}
+		free(U);
+	} else
 	#pragma omp parallel
 	{
 		mj_work wk;
@@ -212,6 +321,11 @@ static double mj_encode(const float *W, int rows, int n, int code, int rin, int 
 	mj_cb_free(&cbk);
 	*rec = out; *bytes = recb;
 	return wnorm > 0 ? err / wnorm : 0;
+}
+
+static double mj_encode(const float *W, int rows, int n, int code, int rin, int rout, const mj_book *bk, uint8_t **rec, size_t *bytes, uint32_t seed)
+{
+	return mj_encode_h(W, rows, n, code, rin, rout, bk, rec, bytes, seed, NULL, 0);
 }
 
 #endif

@@ -1,0 +1,904 @@
+         -p "@photo.jpg What is in this picture?"            # a message starting with @path attaches an image
+       quantize models/mme2_img_mix/model.safetensors                                       # 画像 前半だけ Q3
+    - AdaGrad
+    - Autoencoder [https://pc.atsuhiro-me.net/entry/2015/08/18/003402]
+    - Autoencoder [https://www.slideshare.net/at_grandpa/chapter5-50042838]
+    - CCCP, Cascaded Cross Channel Parametric Pooling
+    - Hello Autoencoder [https://kiyukuta.github.io/2013/08/20/hello_autoencoder.html]
+    - Momentum SGD
+    - RMSProp
+    - ReLU, Leaky ReLU, ELU, RReLU
+    - SGD (stochastic gradient descent) with/without L2 normalization
+    - Sub-Pixel Convolution (Pixel Shuffler)
+    - Sub-Pixel Convolution (Pixel Shuffler) [Upscaling or Deconvolution]
+    - Summary of research on VAE [https://www.hiro877.com/entry/vae-research]
+    - average pooling
+    - batch normalization
+    - batch normalization (per-channel statistics over the batch; running mean/variance, gamma and beta are stored in the weights and used by `CatsEye_forward()` / `CatsEye_predict()`)
+    - concat
+    - convolution
+    - convolution 1d
+    - cross-entropy, mean-squared-error
+    - deconvolution
+    - global average pooling (GAP)
+    - identity
+    - linear
+    - linear (mlp)
+    - max pooling
+    - shortcut
+    - sigmoid
+    - softmax
+    - stochastic gradient descent (with/without L2 normalization and momentum)
+    - tanh, scaled tanh (1.7519 * tanh(2/3x))
+    ./trellis_cmp models/ss_flow_q8_0.gguf models/ss_flow_q4_0.gguf -v    # per-tensor relative error
+    ./trellis_info -d models/            # which stages are present, tensor counts, sizes
+    ./trellis_info models/ss_flow_f16.gguf blocks.0   # kv + tensors with that prefix
+    ./trellis_quant -t q8_0 models/ss_flow_f16.gguf models/ss_flow_q8_0.gguf
+    ./trellis_quant models/ss_flow_f16.gguf models/ss_flow_q4_0.gguf
+    make && make test
+   (ISO code, name, word fn, normalize fn, Piper voice stem in `models/` or `NULL`).
+   put `ˈ` before the stressed vowel). If words are not separated by spaces or digits/punctuation need special handling, also
+   write `static int cp_xx_normalize(const char *in, char *out, size_t cap)` (see `lang_ja.h`); otherwise reuse
+  ![99.2%](example/mnist_cnn_train_32ch_k7.png "Convolutional")
+  ![Autoencoder](example/mnist_autoencoder.png "Autoencoder")
+  ![Autoencoder](example/mnist_autoencoder2.png "Autoencoder")
+  ![Autoencoder](example/mnist_autoencoder2.svg "Autoencoder")
+  ![GIF](example/mnist_vgan.gif "GIF")
+  ![Nyanko](example/paint_cat.png)
+  ![Sakura](example/paint_sakura.png)
+  ![autoencoder](example-new/cifar_autoencoder_100.png)
+  ![autoencoder](example-new/mnist_autoencoder_100.png)
+  ![autoencoder](example/cifar_autoencoder.png)
+  ![autoencoder](example/mnist_cnn_autoencoder.png)
+  ![autoencoder](example/mnist_cnn_autoencoder.svg)
+  ![dcgan](example-new/mnist_lsgan.png)
+  ![dcgan](example/mnist_lsgan.png)
+  ![epoch=100](example/mnist_autoencoder_u16_s100.png "epoch=100")
+  ![epoch=100](example/mnist_autoencoder_u64_s100.png "epoch=100")
+  ![epoch=100](example/mnist_autoencoder_u64ae_s100.png "epoch=100")
+  ![epoch=100](example/mnist_autoencoder_u64da_s100.png "epoch=100")
+  ![epoch=100](example/mnist_autoencoder_weights_u64_s100.png "epoch=100")
+  ![epoch=100](example/mnist_autoencoder_weights_u64ae_s100.png "epoch=100")
+  ![epoch=100](example/mnist_autoencoder_weights_u64da_s100.png "epoch=100")
+  ![epoch=1500](example/mnist_autoencoder_u16_s1500.png "epoch=1500")
+  ![epoch=1500](example/mnist_autoencoder_u64_s1500.png "epoch=1500")
+  ![epoch=1500](example/mnist_autoencoder_u64ae_s1500.png "epoch=1500")
+  ![epoch=1500](example/mnist_autoencoder_weights_u64_s1500.png "epoch=1500")
+  ![epoch=1500](example/mnist_autoencoder_weights_u64ae_s1500.png "epoch=1500")
+  ![epoch=41](example/mnist_vgan_00041.png "epoch=41")
+  ![epoch=500](example/mnist_autoencoder_u16_s500.png "epoch=500")
+  ![epoch=500](example/mnist_autoencoder_u64_s500.png "epoch=500")
+  ![epoch=500](example/mnist_autoencoder_u64ae_s500.png "epoch=500")
+  ![epoch=500](example/mnist_autoencoder_weights_u64_s500.png "epoch=500")
+  ![epoch=500](example/mnist_autoencoder_weights_u64ae_s500.png "epoch=500")
+  ![quadratic function](example/quadratic.png)
+  ![sin](example/sin.png)
+  * "### 入力:"+"\n"
+  * "### 指示:"+"\n"
+  * "<|system|>
+  * The [TinyLlama](https://github.com/jzhang38/TinyLlama) is a 1.1B Llama model trained on 3 trillion tokens.
+  * https://github.com/karpathy/llama2.c/pull/408
+  * https://github.com/mistralai/mistral-src
+  * https://huggingface.co/PY007/TinyLlama-1.1B-Chat-v0.2-GGUF/resolve/main/ggml-model-q4_0.gguf
+  * https://huggingface.co/TheBloke/CodeLlama-7B-Instruct-GGML/resolve/main/codellama-7b-instruct.ggmlv3.Q4_0.bin
+  * https://huggingface.co/TheBloke/Llama-2-7B-Chat-GGML
+  * https://huggingface.co/TheBloke/Llama-2-7b-Chat-GGUF/resolve/main/llama-2-7b-chat.Q3_K_S.gguf
+  * https://huggingface.co/TheBloke/Mistral-7B-Instruct-v0.1-GGUF
+  * https://huggingface.co/TheBloke/Xwin-LM-13B-V0.1-GGUF/resolve/main/xwin-lm-13b-v0.1.Q3_K_S.gguf
+  * https://huggingface.co/TheBloke/zephyr-7B-beta-GGUF/resolve/main/zephyr-7b-beta.Q3_K_S.gguf
+  * https://huggingface.co/kirp/TinyLlama-1.1B-Chat-v0.2-bin
+  * https://huggingface.co/mmnga/ELYZA-japanese-Llama-2-7b-fast-instruct-gguf/resolve/main/ELYZA-japanese-Llama-2-7b-fast-instruct-q4_0.gguf
+  * https://huggingface.co/mmnga/japanese-stablelm-3b-4e1t-instruct-gguf/resolve/main/japanese-stablelm-3b-4e1t-instruct-q4_0.gguf
+  * https://huggingface.co/mmnga/japanese-stablelm-instruct-gamma-7b-gguf/resolve/main/japanese-stablelm-instruct-gamma-7b-q4_0.gguf
+  * https://huggingface.co/mmnga/rinna-youri-7b-instruction-gguf/resolve/main/rinna-youri-7b-instruction-q4_0.gguf
+  - Activation functions
+  - Autoencoder
+  - Automatic differentiation [https://tech-lab.sios.jp/archives/21072]
+  - Backpropagation [http://postd.cc/2015-08-backprop/]
+  - Basic parts of calculation graph used for backpropagation method, etc. [https://qiita.com/t-tkd3a/items/031c0a4dbf25fd2866a3]
+  - CS231n Convolutional Neural Networks for Visual Recognition [http://cs231n.github.io/neural-networks-3/#anneal]
+  - Change learning algorithm parameters.
+  - Change the activation function and its parameters.
+  - Convolutional Neural Networks (CNN)
+  - Convolutional Neural Networks [http://blog.yusugomori.com/post/129688163130/%E6%95%B0%E5%BC%8F%E3%81%A7%E6%9B%B8%E3%81%8D%E4%B8%8B%E3%81%99-convolutional-neural-networks-cnn]
+  - Data Augmentation (noise, zoom, translation)
+  - Deep Neural Networks (DNN)
+  - Explain easy backpropagation in the universe [https://www.yukisako.xyz/entry/backpropagation]
+  - Generative Adversarial Network (GAN)
+  - Header only
+  - Image generator by Denoising Autoencoder [http://joisino.hatenablog.com/entry/2015/09/09/224157]
+  - Just include catseye.h and write your model in c. There is nothing to install.
+  - Layer types
+  - Loss functions
+  - Machine learning [http://hokuts.com/category/%E3%83%97%E3%83%AD%E3%82%B0%E3%83%A9%E3%83%A0/%E6%A9%9F%E6%A2%B0%E5%AD%A6%E7%BF%92/]
+  - Make sure you have enough hidden units.
+  - Multilayer perceptron (MLP)
+  - Multilayer perceptron [http://kivantium.hateblo.jp/entry/2014/12/22/004640]
+  - Network in Network (NIN)
+  - Neural Network 'paints' an image [http://cs.stanford.edu/people/karpathy/convnetjs/demo/image_regression.html]
+  - Neural Networks and Deep Learning [http://nnadl-ja.github.io/nnadl_site_ja/chap1.html]
+  - OpenCL support (GPGPU)
+  - OpenGL support (GPGPU)
+  - OpenMP support
+  - Optimization algorithm with super easy explanation [https://qiita.com/omiita/items/1735c1d048fe5f611f80]
+  - Optimization algorithms
+  - Perceptron [http://tkengo.github.io/blog/2015/08/21/visual-perceptron/]
+  - Recognizing handwritten digits [http://aidiary.hatenablog.com/entry/20140201/1391218771]
+  - Recognizing handwritten digits on Web [http://d.hatena.ne.jp/sugyan/20151124/1448292129]
+  - SSE, AVX support (But gcc and clang support SIMD...)
+  - SVM [http://d.hatena.ne.jp/echizen_tm/20110627/1309188711]
+  - Scale down the problem to manageable size.
+  - Small dependency & simple implementation
+  - Support half precision floats (16bit)
+  - Unit 64 [tied weight]
+  - Weather example [http://arakilab.media.eng.hokudai.ac.jp/~t_ogawa/wiki/index.php?LibSVM]
+  - [Caltech 101](http://www.vision.caltech.edu/Image_Datasets/Caltech101/)
+  - [UTKFace - Large Scale Face Dataset](https://susanqq.github.io/UTKFace/)
+  - cifar [https://www.cs.toronto.edu/~kriz/cifar.html]
+  - epoch 1900
+  - http://yui0.github.io/catseye/example/html/cifar10.html
+  - http://yui0.github.io/catseye/example/html/mnist.html
+  - q3_K_S, q4_0, q6_K
+  - tanh, 7x7, 32ch, 99.2%
+  - tiny-cnn [https://github.com/nyanp/tiny-cnn/wiki/%E5%AE%9F%E8%A3%85%E3%83%8E%E3%83%BC%E3%83%88]
+  - ~~OpenMP support~~
+  - ~~SSE, AVX support (But gcc and clang support SIMD...)~~
+  - ~~Support half precision floats (16bit)~~
+  --local-dir Inkling-2-Mini
+  --serve 8080 -c 16384 -n 2048 --effort low -v
+  -H 'Content-Type: application/json' \
+  -d '{"model":"inkling","messages":[{"role":"user","content":"Say hello."}],"max_tokens":128}'
+  -d '{"model":"inkling","messages":[{"role":"user","content":"一言で挨拶して。"}],"max_tokens":128}'
+  8 activation bit planes 0.19 ns/weight, so plain bit operations are slower than `maddubs` for int8 activations.
+  AVX のみの Xeon では後者のほうが速かったため、境界は `CATS_Q4_0_DEQUANT_MIN`（既定 4）で変えられます。
+  Because of that, batching tokens barely shares any work: 2 tokens cost 1.7x one token.
+  EGL device (no window, no GLFW). Weights stay in GPU memory while a layer is used. Software rasterizers are
+  EGL デバイスで実行します（GLFW 不要）。重みは層を使っている間 GPU メモリに置きます。ソフトウェアラスタライザは
+  FMA/AVX2 のある CPU では、さらに速くなる余地があります（この環境では AVX2 の経路を試せていません）。
+  Image tokens get `t = start`, `h = start + row`, `w = start + column`, and the text after an image continues at
+  Layout from the PrismML llama.cpp fork (`ptq1_0-base`, upstream PR 29672); the trits of a byte are interleaved, see `cats_ptq1_0_decode_scalar`.
+  Q4 の 1 位が fp32 の最良から類似度 0.02 以内に収まる割合は 99.2%（平均の差 0.0015）、fp32 の上位 5 件が Q4 の上位 10 件に入る割合は 0.94 でした。
+  The shader reaches roughly 500 GFLOPS here against about 210 GFLOPS for the CPU kernel; the rest of the
+  Walsh-Hadamard over blocks of 1024), so every matmul input is first rotated `x -> H(D x)`. `token_embd` is the exception:
+  [![Aika](example/paint_aika0499.png)](http://www.youtube.com/watch?v=Q6ylERYqoWE)
+  [![CCSakura](example/paint_ccsakura0149.png)](http://www.youtube.com/watch?v=CnZ-z2C64_8)
+  [![Nyanko](example/paint_cat0499.png)](http://www.youtube.com/watch?v=qy_R2gp5rx0)
+  [![Sakura](example/paint_sakura0499.png)](http://www.youtube.com/watch?v=445ilzeKtto)
+  curl -LO https://huggingface.co/hexgrad/Kokoro-82M/resolve/main/voices/$v.pt && python3 ../tools/convert_kokoro_voice.py $v.pt $v.bin
+  fp32・Q4 の両方で、日本語の「トトロ」が『となりのトトロ』の文字入り画像にも当たりました。
+  instead of once per token.
+  int->float conversion and scaling happen once per 128 weights. That was +20-25 % generation and +70 % prompt speed over
+  into 2-bit planes (`trit + 1`, 32 bytes per 128 weights, plane k = Q8_0 block k): decoding is a shift and a mask.
+  model-00001-of-00001.safetensors config.json tokenizer.json \
+  opencode run --standalone -m catseye/inkling "Describe this project's structure."
+  opencode run --standalone -m catseye/inkling 'このプロジェクトの構成を説明して'
+  pipeline limits the end-to-end gain. Splitting rows between CPU and GPU was slower (`CATS_GPU_SHARE` tunes it).
+  rows are rotated on disk and are restored with `H` then `D` after the lookup.
+  safetensors のヘッダーに `Q4_0` 型を持つので、他のツールでは読めません（この C 実装専用）。
+  scale per 128 values (`cats_q8_128_quantize`, instead of Q8_0's one per 32), so the four planes are summed in int16 and the
+  skipped, and any GPU error falls back to the CPU kernels, so the transcript never depends on the GPU.
+  the per-32 version, with the same greedy output on the test prompts. The rotated inputs are near-Gaussian, so the coarser scale costs little.
+  they share the floating-point units and only add waiting.
+  tiles (AVX2/FMA, plain AVX or scalar, chosen at run time). A layer's 100 MB of weights is read once
+  with grouped input channels (`prism.hadamard.gdn_v_grouped`), so its input is permuted `[hd, nk, rep] -> [hd, rep, nk]` first.
+  この環境ではシェーダが約 500 GFLOPS、CPU カーネルが約 210 GFLOPS です。全体の速度は他の工程が頭打ちにします。
+  さらに最初と最後の 2 層（`-K merging_layer,visual_projection,vision_model.layers.0.,vision_model.layers.1.,vision_model.layers.22.,vision_model.layers.23.`、約 +100 MB）で 0.989。
+  ただし差の大半は、ほぼ同点の候補（フォルダには重複に近い画像が多い）の入れ替えです。
+  テキスト本体は小さい行列が多く、重みの転送のほうが重いため、GPU 使用時は少し遅くなります。
+  付いていないページでは、ワーカーが自動で単スレッド版に切り替わります。
+  単スレッド版では画像 1 枚 約 37 秒です（GEMM を WASM SIMD にして 305 秒から短縮）。
+  待ちが増えるだけなので、既定では使いません。
+  行を CPU と GPU で分け合うと遅くなりました（`CATS_GPU_SHARE` で調整できます）。
+  除外し、GPU のエラーは CPU カーネルに自動で戻るので、結果が GPU に左右されることはありません。
+  （AVX2/FMA・AVX・スカラーを実行時に選択）、層ごとの 100 MB の重みをトークンごとではなく1回だけ読みます。
+![Logo](llm.jpg)
+"Hello world" 63 -> 77, "I want to eat the apple, then walk to school." 78 -> 86, other test sentences unchanged within noise.
+$ ./llama2 -c stories42M.bin -t 0.9 -s 10
+$ ./llama2 -m llama-2-7b-chat.Q4_0.gguf -t 0.9 -p "[INST] Where is Tokyo and how do I get there? [/INST]"
+$ ./llama2 -m llama-2-7b-chat.ggmlv3.q4_0.bin -t 0.9 -a chat
+$ ./llama2 -m llama-2-7b-chat.ggmlv3.q4_0.bin -t 0.9 -p -p "USER: How are you? Are you fine? Assistant:"
+$ ./llama2 -m models/ELYZA-japanese-Llama-2-7b-fast-instruct-q4_0.gguf -t 0.9 -p "[INST] 日本のおすすめの観光地を教えてください。 [/INST]"
+$ ./llama2 -m models/xwin-lm-13b-v0.1.Q3_K_S.gguf -t 0.9 -p "### Instruction:
+$ cd example
+$ dnf install ghostscript ocl-icd-devel
+$ emcc -o llama2.html llama2.c --pre-js pre.js -sALLOW_MEMORY_GROWTH=1 -sALLOW_TABLE_GROWTH=1 -sSTACK_SIZE=2000000
+$ wget https://huggingface.co/TheBloke/Llama-2-7B-Chat-GGML/resolve/main/llama-2-7b-chat.ggmlv3.q4_0.bin
+$ wget https://huggingface.co/TheBloke/Llama-2-7b-Chat-GGUF/blob/main/llama-2-7b-chat.Q4_0.gguf
+$ wget https://huggingface.co/karpathy/tinyllamas/resolve/main/stories42M.bin
+(12 cores, AVX only, DDR3 about 46 GB/s): **about 4 tokens/s generation**, 7 tokens/s prompt processing (the machine was shared with another job, so the numbers vary).
+(`cats_ptq1_0_decode_avx2`, `cats_ptq1_0_rowdot_avx2`, `cats_r2_body_avx2`) compile but could not be run on the development
+(`make model-uncensored`) is the same file layout and size as the original `PTQ1_0`: header and all fp16 scales are identical, only
+(`models/mix.eg2m`) with the original shared `encoder.eg2m`. It can output
+(`tools/en_function_words.json`). espeak-ng is not needed to build or use the lexicon. Unknown inflected words (`walked`, `dogs`,
+(`tools/en_g2p_tree.json`, held-out token accuracy 92%), and the weak forms of function words come from espeak-ng in context
+(`wˈɜːld,`) the way espeak writes it. `tools/espeak_ipa.py` (needs `pip install espeakng-loader`) prints the espeak-ng phonemes
+(multiples of 32 px, at most `--image-tokens` tokens, default 256), normalized with mean = std = 0.5, and its embeddings
+(temp 1.0, top-k 20, top-p 0.95, min-p 0). Keep `-n` large enough for the reasoning trace.
+(the card suggests `--temp 0.7 --top-p 0.8` for that mode). Defaults are the thinking-mode sampling settings
+* **Gated DeltaNet head order**: the delta rule runs in tiled order (value head `h` reads key head `h % 16`), but `ssm_out` was folded
+* **Hadamard folding** (`prism.hadamard.*`): weights were stored as `W' = W D H` (D = +-1 signs per input width, H = normalized
+* **M-RoPE** (`rope.dimension_sections = [11, 11, 10, 0]`, interleaved t, h, w): text tokens have the same position in all three.
+* **PTQ1_0** (ggml type 143): 128 weights = 28 bytes = `qs[24]` (5 trits/byte, base 3) + `qh[2]` (4 trits/byte) + fp16 scale.
+* ELYZA-japanese-Llama-2
+* Generation is now limited by instruction throughput, not by memory (7 GB per token at 46 GB/s would allow ~6.5 tokens/s).
+* Measured, single thread, same data: this kernel 0.08 ns/weight; a bit-serial version with 64-bit `AND` + `popcnt` on
+* RMSNorm weights already contain the `+1` of Qwen3-Next, and `ssm_a` is already `-exp(A_log)`.
+* The dot product is integer only: `maddubs(u, y)` adds the products of the 2-bit values with the int8 activations, and
+* The file's `PTQ1_0` packs 5 trits per byte in base 3, which needs multiplications to decode. At load the weights are repacked
+* Tiny Llama 1.1B model
+* Xwin-LM 13B V0.1
+* Zephy 7B beta (Mistral/GPT4)
+* `BONSAI_NOREPACK=1` keeps the original kernels (slower, a bit less memory).
+* https://github.com/RahulSChand/llama2.c-for-dummies
+* https://qiita.com/birdwatcher/items/b3e4428f63f708db37b7
+* https://tips-memo.com/translation-jayalmmar-transformer
+* https://zenn.dev/hijikix/articles/be49bc565aaa85
+* japanese-stablelm-instruct-gamma-7b (Mistral)
+* rinna/youri-7b-instruction
+**1. Get the models** (once; this step needs Python with `huggingface_hub`, `torch` and `numpy`):
+**1. モデルを用意する**（最初の1回。Python と `huggingface_hub`・`torch`・`numpy` が必要）
+**2. Transcribe**
+**2. 文字起こしする**
+**3. Optional: halve the model size**
+**3. 任意：モデルのサイズを半分にする**
+**Cat's eye turns audio files into text with plain C, offline.** Its main feature is a native
+**Cat's eye は、音声ファイルをオフラインで文字にします。** 中心は
+**Japanese.** Open `colab/EmbeddingGemma2_Japanese_Reader_Colab.ipynb` in Google Colab. It freezes the
+**On the AVX-only test CPU it is slower, so it is off by default**: acceptance is good (78% with N = 1) but a verify batch of two
+**Supported models:**
+**Supported platforms:**
+**日本語。** Google Colab で `colab/EmbeddingGemma2_Japanese_Reader_Colab.ipynb` を開きます。エンコーダを固定し、
+**日本語文中の英単語（コードスイッチング）には十分ではありません**。
+**画像とテキスト**を C で実装した、写真管理向けのベースプログラムです。実行時に Python は不要で、元の `model.safetensors`（bf16）を直接読みます。
+**画像とテキスト**を C で実装したものです。実行時に Python は不要で、元の `model.safetensors`（bf16）か、量子化したファイルを直接読みます。
+**画像のみで約 180〜230 MB、文章を足すと約 450〜580 MB が、この方法の下限です。** 試して使えなかったものを残します。
+**画像のベクトルは `-s` によって変わる**（224 と 448 でコサイン 0.91）ので、比べる画像はすべて同じ値で作ってください（キャッシュは値ごとに分かれます）。
+**精度は未検証**です（ノートブックの手順 5・8 で、元モデルとのコサインと検索結果を確認してください）。画像は学習時と同じ長辺 224 で使います。
+**重要**: `mix.eg2m` の重みはこのソース ZIP には含まれていません。
+- **Batched GEMM.** Every Conformer stage handles all 750 tokens of a 30 s window at once, in cache-blocked
+- **GPU (optional).** `cats_gpu.h` runs the same GEMM as an OpenGL ES 3.1 compute shader on a headless
+- **GPU（任意）。** `cats_gpu.h` が同じ行列積を OpenGL ES 3.1 の compute shader として、ウィンドウなしの
+- **Half-size models** (above) halve the bytes read.
+- **Q3 にする場所**: 種類（q/k/v/o、gate/up/down）による差は小さく、後半の層のほうが敏感でした（前半 12 層だけ Q3 なら 206 MB・平均 0.963、後半だけなら 0.939）。
+- **Threads.** OpenMP over tokens, output blocks and the vocabulary search. Hyper-threads are not used by default;
+- **まとめて行列積。** 30 秒窓の 750 トークンを、各 Conformer 段で一度に処理します。キャッシュブロック化したタイルで
+- **スレッド。** トークン・出力ブロック・語彙検索を OpenMP で並列化。ハイパースレッドは浮動小数点ユニットを共有して
+- **ファイルの圧縮**（gzip / brotli / xz）: Q4 で約 5%、Q3 では 1% 未満。
+- **半精度モデル**（上記）で読み込むバイト数が半分になります。
+- **層を間引く**: 画像の最後の 4 層を外すだけで、参照とのコサインが 0.98 → 0.57 に落ちました（8 層・12 層ではほぼ 0）。再学習が要ります。
+- **語彙をさらに絞る**: 語彙表は 39k 語で約 39 MB しかなく、2 万語に絞っても文章モデルは 348 → 329 MB（英語の平均も 0.982 → 0.974）。効きません。
+- 3-bit, 4-bit and 6-bit integer quantization support
+- 50 MB には届きません。実験では、層を減らすと再学習なしでは壊れました（テキスト 24→16 層でコサイン 0.68）。2 bit も崩壊し（0.35）、3 bit は 0.94〜0.96 でした。
+- AVX support for x86 architectures
+- Autoencoder ([example/mnist_autoencoder.c](example/mnist_autoencoder.c))
+- Autoencoder ([example/mnist_autoencoder.c](example/mnist_autoencoder.c),[example/mnist_autoencoder2.c](example/mnist_autoencoder2.c))
+- Convolution Autoencoder ([example-new/mnist_autoencoder.c](example-new/mnist_autoencoder.c),[example-new/cifar_autoencoder.c](example-new/cifar_autoencoder.c))
+- Convolution Autoencoder ([example/mnist_cnn_autoencoder.c](example/mnist_cnn_autoencoder.c),[example/cifar_autoencoder.c](example/cifar_autoencoder.c))
+- Convolutional Neural Networks (example/mnist_cnn_train.c)
+- DCGAN ([example-new/mnist_lsgan.c](example-new/mnist_lsgan.c))
+- DCGAN ([example/mnist_lsgan.c](example/mnist_lsgan.c))
+- Denoising Autoencoder
+- Fast: [under construction]
+- Function approximation ([example/sin.c](example/sin.c))
+- GPU は行列積だけを担当します。結果は CPU と同じ精度でした（最終ベクトルのコサイン類似度 1.0000000）。
+- Lightweight and minimalistic:
+- Loader formats:
+- Mixed F16 / F32 precision
+- Neural Network 'paints' an image ([example/paint.c](example/paint.c))
+- Neural Network Always Produces Same/Similar Outputs for Any Input
+- Plain C implementation without dependencies
+- Programing
+- Q4 は fp32 と**順位が完全には一致しません**：画像→画像の上位 10 件の重なりは 0.80、1 位の一致は 74%（相関 0.978）。
+- Recognizing handwritten digits by MNIST training ([example/mnist_train.c](example/mnist_train.c))
+- Recognizing pictures ([example/cifar10_train.c](example/cifar10_train.c))
+- Support Deep Learning:
+- Supported networks:
+- VanillaGAN
+- [X] [Mistral AI v0.1](https://huggingface.co/mistralai/Mistral-7B-v0.1)
+- [x] LLaMA 2 🦙🦙
+- `-F` で通常の GGML のスケール（速いが誤差が約 10% 大きい）、`-K 語,語` で名前に語を含む重みを量子化せず残せます。
+- `-F` は GGML 標準のスケール（速いが誤差が大きい）。
+- `-W a,b` は、名前に a か b を含むテンソルだけ Q3_0 にして、残りを Q4_0 にします。
+- スレッドは物理コア数が既定です（`-j N` / `OMP_NUM_THREADS`）。ハイパースレッドの 24 スレッドにすると約 2 倍遅くなります。
+- テキストのトークナイザーと画像の参照照合は、日本語・英語・絵文字などの短い文で確認しています。非常に長い文章（数千トークン）は未検証です。
+- テキスト中の特殊トークン文字列（`<bos>` など）は特殊トークンとして扱いません。
+- テキスト本体：全 24 層で相対誤差 約 5e-7、最終ベクトルのコサイン類似度 1.0000000。
+- モデルはメモリ上の safetensors として読みます（`eg2e_load_mem`）。語彙を絞ったモデルでは、画像用マーカー ID をテンソル `eg2.special` から読みます。
+- 一部を高精度のまま残した版（先頭 120 枚で比較）：
+- 並列化は `catseye.h` の `cats_pfor`（ネイティブは OpenMP、WASM は pthread のスレッドプール）で、GEMM・注意・Q4 の展開に使っています。
+- 動画と音声は未対応です（音声タワーは `../transcript` にあります）。
+- 実画像（stb によるリサイズを含む）：参照とのコサイン類似度 0.9998〜0.9999。違いは前処理のリサイズだけです。
+- 形式は GGML の Q4_0（32 要素ごとに fp16 のスケール + 4 bit）。2 次元の重み 333 個を量子化し、正規化の重みと位置テーブルは bf16 のままです。
+- 文章の中に `</s>` や `[INST]` など特殊トークンの文字列があっても、特殊トークンとしては扱わず普通の文字として分割します（HF は特殊トークンにする）。
+- 文章は最大 8192 トークン（`mme2.c`）、wasm は 4096 トークン。
+- 日本語・英語の 20 クエリ（「トトロ」「雨の中のバス停」「a girl holding an umbrella」「猫のバス」など）で、上位の画像は目視で内容に合っていました。
+- 残りの時間の大半は行列積です。この CPU では 1 コア 約 26 GFLOPS（理論値の約 55%）で、ブロックサイズの調整では ±3% しか変わりませんでした。
+- 注意は（ヘッド × 64 クエリ）の単位で並列化し、AVX で exp を 8 つずつ計算します（相対誤差 8e-8）。画像タワーの注意が 908 → 493 ms（140 トークン）になりました。
+- 画像の前処理（縮小・拡大・縦横で向きが違う場合）は cv2 の `INTER_AREA` を自前で再現したものです（cv2 は不要）。7 枚（拡大と縦横混在を含む）で参照と一致を確認しています。
+- 画像の最終段だけ bf16 に戻すと上がります: `-K merging_layer,visual_projection`（約 +11 MB）で 0.976 → 0.984、
+- 画像タワー（16 層）と本体：相対誤差 約 1e-5 以下、最終ベクトルのコサイン類似度 1.0000000（前処理済みピクセルを同じにした場合）。
+- 簡単な意味検索（文章 → 画像 5 枚の順位）は、Q4・Q3 のどちらも元モデルと同じ順でした。ただし試したのは少数の例だけです。
+- 精度は元のモデルの品質に依存します。写真検索としての良し悪しは実際の写真での評価が必要です。
+- 複数スレッドには SharedArrayBuffer が必要なので、`COOP: same-origin` と `COEP: require-corp` を付けて配信してください（`web/serve.py`）。
+- 計算：トークンが 1〜3 個のときは活性化を Q8_0 にして整数内積、4 個以上は重みを展開してから float の GEMM。
+- 語彙を絞ったモデルは、日英以外の言語では精度が落ちます（`--all-latin` で欧州語を足せます）。
+- 語彙を絞ると、日本語のトークン化は元と同じです。英語はまれな単語（例：gothic）が細かく分かれて少し外れます。`--ascii 50000`（語彙 約 5.9 万）で平均 0.995（約 +20 MB）。
+- 速度（Chrome、12 スレッド、1024px の画像、細かさ 140）：画像 1 枚 約 6.9 秒、文章 約 0.3 秒、モデル読み込み 約 1 秒（キャッシュ後）。
+- 重みは mmap のままなので、起動は即時で、ピークメモリは 約 294 MB（元は 約 1.8 GB）。速度は元と同じです（140 トークンで 1 枚 約 2.9 秒）。
+...................................................................................................................................................................................................................................................................................................
+./bonsai models/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf          # interactive chat, empty line quits
+./bonsai models/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf --mmproj models/Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf \
+./bonsai models/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf -p "Explain quantum computing in simple terms."
+./cats -a asr-native -m encoder.onnx -D decoder.onnx -J joiner.onnx -z tokens.txt -w speech.wav
+./cats -a chat -m model.gguf
+./cats -a cpu-info
+./cats -a eg2-native-asr -L auto -w mixed.wav     # 日本語＋英語（models/mix.eg2m が必要）
+./cats -a eg2-native-asr -L auto -w mixed.wav  # bilingual English/Japanese: requires models/mix.eg2m
+./cats -a eg2-native-asr -L ja -w speech_ja.wav   # Japanese (needs models/ja.eg2m)
+./cats -a eg2-native-asr -L ja -w speech_ja.wav   # 日本語（models/ja.eg2m が必要）
+./cats -a eg2-native-asr -m /path/to/models -w speech.wav
+./cats -a eg2-native-asr -m models_fp16 -w speech.wav
+./cats -a eg2-native-asr -m models_int8 -w speech.wav
+./cats -a eg2-native-asr -w speech.wav            # English, models in ./models
+./cats -a eg2-native-asr -w speech.wav            # 英語（./models を使う）
+./cats -a fbank -w speech.wav -o features.cfb
+./cats -a onnx-check -m model.onnx          # exits non-zero if an operator is unsupported
+./cats -a onnx-check -m model.onnx          # 未対応の演算子があると 0 以外で終了
+./cats -a onnx-info  -m model.onnx
+./cats -a onnx-run   -m small.onnx -p 1,2,3
+./cats -m model.gguf -n 256 -p "Once upon a time"
+./eg2e -m eg2_hf -C photos.cache index *.jpg              # フォルダ全体のベクトルを先に作って保存（25 枚ごとに保存、進捗表示）
+./eg2e -m eg2_hf -C photos.cache sim query.jpg *.jpg    # 保存済みの画像は即時。新しい画像だけ計算される
+./eg2e -m eg2_hf -k eg2.eg2t sim "夕焼けの海" *.jpg      # 文章で写真を探す
+./eg2e -m eg2_hf quantize eg2_q4/model.safetensors     # 1.49 GB -> 270 MB（約 2 秒）
+./eg2e -m eg2_hf sim query.jpg a.jpg b.jpg c.jpg        # 画像で似た写真を探す
+./eg2e -m eg2_hf vec photo.jpg                          # 768 次元の単位ベクトルを表示（-n 8 で先頭 8 個）
+./eg2e -m eg2_pruned quantize web/models/q4_pruned/model.safetensors
+./eg2e -m eg2_q4 -k eg2.eg2t sim "夕焼けの海" *.jpg      # -m に量子化版のフォルダを渡すだけ
+./inkling -m inkling-q3.safetensors -c 2048 --batch 32 -p "Summarize the water cycle." -v
+./inkling -m inkling-q3.safetensors -c 2048 --batch 32 -p '水の循環を説明して。' -v
+./inkling -m inkling-q4.safetensors -f prompt.txt --effort low -n 256 -v
+./inkling -m inkling-q4.safetensors -i
+./inkling -m inkling-q4.safetensors -p "Explain why the sky is blue in one sentence."
+./inkling -m inkling-q4.safetensors -p '空が青い理由を一文で説明して。'
+./inkling_quantize -i Inkling-2-Mini -o inkling-q3.safetensors -b q3 -a q4 -e q4
+./inkling_quantize -i Inkling-2-Mini -o inkling-q4.safetensors
+./llama2 -m models/TinyLlama-1.1B-Chat-v0.2-q4_0.gguf -t 0.9 -p "<|im_start|>user
+./majorana_quantize -i Majorana-1 -o majorana.safetensors       # about 6.4 GB, takes under a minute
+./mme2 -m mme_hf -C photos.cache index *.jpg            # ベクトルを先に作って保存
+./mme2 -m mme_hf -k mme.mm2t -t vec "a cat"        # ref/text_0.txt と比べる
+./mme2 -m mme_hf -k mme.mm2t sim "夕焼けの海" *.jpg      # 文章で写真を探す
+./mme2 -m mme_hf sim query.jpg a.jpg b.jpg c.jpg        # 画像で似た写真を探す
+./mme2 -m mme_hf vec photo.jpg                          # 1024 次元の単位ベクトル（-n 8 で先頭 8 個）
+./mme2 -m models/mme2_img_small -X 2.5 -j 12 quantize OUT_DIR/model.safetensors      # 画像: 約15分（12スレッド）
+./mme2 -m models/mme2_txt_small -X 2.5 -j 12 quantize OUT_DIR/model.safetensors      # 文章: 約20分（語彙表の変換が7分）
+./mme2 -m pruned -T -3 quantize models/mme2_img_q3/model.safetensors                      # 画像 Q3
+./mme2 -m pruned -T -W vision_model.layers.0.,vision_model.layers.1.,...,vision_model.layers.11. \
+./mme2 -m pruned -T quantize models/mme2_img_q4/model.safetensors                         # 画像 Q4
+./mme2 -m pruned -T quantize q4_img/model.safetensors           # 画像のみ
+./mme2 -m pruned -V quantize models/mme2_txt_q4/model.safetensors                         # 文章 Q4（-3 で Q3）
+./mme2 -m pruned quantize q4/model.safetensors                  # 画像 + 文章
+./mme2 -m q4 -k q4/tokenizer.mm2t sim "夕焼けの海" *.jpg        # -m に量子化版のフォルダを渡すだけ
+./pcheck -L en -t "Hello world" -z models/vocab.txt -w learner.wav          # runs tools/phoneme_logits.py (writes vocab.txt on first use)
+./pcheck -L pt -t "Olá mundo" -z models/vocab.txt --post x.cpost --json
+./plamo -m models/q4 -t en -p "今日はとても良い天気ですね。"
+./plamo -m models/q4 -t ja -g "catseye=キャッツアイ" -p "I use catseye every day."
+./plamo_quantize -i hf-0.8b -o models/q4          # 482 MB (original 1.78 GB)
+./plamo_quantize -i hf-0.8b -o models/q4          # 482 MB (元は1.78 GB)
+./tts -L en -t "Hello world, this is a test." -o en_klatt.wav
+./tts -L pt -t "cidade" --ipa      # sidˈadʒi
+./tts -e kokoro -L pt -t "Olá mundo, bom dia." -o pt.wav
+./tts -e piper  -L en -t "Hello world, this is a test." -o en.wav   # needs models/en.onnx(.json) / pt.onnx(.json)
+./tts -e piper -L en -t "Hello world, this is a test." --ipa     # həlˈoʊ wˈɜːld, ðɪs ɪz ɐ tˈɛst.
+./tts -e qwen   -L ja -t "こんにちは、ありがとうございます。" -o ja.wav
+0. （再学習なしで効くのは 2〜4 だけです。下の「どこまで小さくできるか」を見てください。）
+0.07-0.08 decades. A 1.5 s utterance takes about 2.5 s on 24 threads.
+0: 0 token_embd.weight(2): 73728000 [4096,32000]
+1. **動画エンコーダを捨てる**（未対応のため。`quantize` と `mme2_prune.py` が自動で外す）。
+1. Colab の [`EmbeddingGemma2_English_Japanese_Mixed_Colab.ipynb`](colab/EmbeddingGemma2_English_Japanese_Mixed_Colab.ipynb) を開き、**英語・日本語・日英混在の音声と正解の文字起こし**で学習します。デモは英語・日本語 FLEURS を組み合わせますが、これだけでは発話内混合の精度は保証できません。
+1. `lang_xx.h`: write `static void cp_xx_word(const char *word, char *ipa, size_t cap)` (one normalized word in, IPA out;
+1.58bit（3 値）は、同じ条件で重みの誤差が Q2 より大きい（0.46 対 0.39）ため入れていません。
+1.富士山:▁世界文化遺産に登録されている日本最高峰の山です。素晴らしい景観とともに多くの信仰を集めています。
+10: 187596800 blk.1.attn_norm.weight(0): 16384 [4096,0]
+11: 187613184 blk.1.ffn_down.weight(2): 25362432 [11008,4096]
+12.5M ternary codes in 36 matrices (layers 27-44) differ. It loads and runs with no code change (the 8 MB header and tensor table were
+12: 212975616 blk.1.ffn_gate.weight(2): 25362432 [4096,11008]
+12MP の JPEG のデコードは 約 0.3 秒です。`-v` で段階別の時間（注意、MLP など）を表示します。
+13: 238338048 blk.1.ffn_up.weight(2): 25362432 [4096,11008]
+14: 263700480 blk.1.ffn_norm.weight(0): 16384 [4096,0]
+15: 263716864 blk.1.attn_k.weight(2): 9437184 [4096,4096]
+16: 273154048 blk.1.attn_output.weight(2): 9437184 [4096,4096]
+16bit 状態のトレリス符号）で量子化し直します。再学習は要りません。`../inkling/majorana.h` の展開カーネルをそのまま使い、エンコーダ（`mj_encode.h`、タイルごとの Viterbi 探索）を新しく書きました。
+17: 282591232 blk.1.attn_q.weight(2): 9437184 [4096,4096]
+18: 292028416 blk.1.attn_v.weight(2): 9437184 [4096,4096]
+19: 301465600 blk.10.attn_norm.weight(0): 16384 [4096,0]
+1: 73728000 blk.0.attn_norm.weight(0): 16384 [4096,0]
+2. **語彙を絞る**: `python3 tools/mme2_prune.py mme_hf pruned` で 131k → 約 39k 語（日英向け）。
+2. Colab が出力する `embeddinggemma2-reader-en-ja.zip` から `models/mix.eg2m` を取り出し、既存の `models/encoder.eg2m` と並べます。追加の `en.eg2m`/`ja.eg2m` はなくても `-L auto` を使えます。
+2. `phon.h`: add `CP_XX` before `CP_NLANG`. `latphon.h`: include the header and add one row to `cp_langs[]`
+2.0bit は画像だけなら 2.5bit とほぼ同じ検索順位を保ちますが、文章は相関が 0.98 → 0.94 に落ちます。画像 36 + 文章 46 = 82 MB です。
+2.北海道:▁北海道は自然の景観が美しく、おおらかなスピリットを体感できる観光スポットが数多くあります。
+20: 301481984 blk.10.ffn_down.weight(2): 25362432 [11008,4096]
+21: 326844416 blk.10.ffn_gate.weight(2): 25362432 [4096,11008]
+225.475秒の音声では最大RSSが465.47 MiBから356.09 MiBへ約24%減少し、
+22: 352206848 blk.10.ffn_up.weight(2): 25362432 [4096,11008]
+23: 377569280 blk.10.ffn_norm.weight(0): 16384 [4096,0]
+24: 377585664 blk.10.attn_k.weight(2): 9437184 [4096,4096]
+25: 387022848 blk.10.attn_output.weight(2): 9437184 [4096,4096]
+26: 396460032 blk.10.attn_q.weight(2): 9437184 [4096,4096]
+27: 405897216 blk.10.attn_v.weight(2): 9437184 [4096,4096]
+281: 3711180800 blk.31.attn_norm.weight(0): 16384 [4096,1]
+282: 3711197184 blk.31.ffn_down.weight(2): 25362432 [11008,4096]
+283: 3736559616 blk.31.ffn_gate.weight(2): 25362432 [4096,11008]
+284: 3761922048 blk.31.ffn_up.weight(2): 25362432 [4096,11008]
+285: 3787284480 blk.31.ffn_norm.weight(0): 16384 [4096,16]
+286: 3787300864 blk.31.attn_k.weight(2): 9437184 [4096,4096]
+287: 3796738048 blk.31.attn_output.weight(2): 9437184 [4096,4096]
+288: 3806175232 blk.31.attn_q.weight(2): 9437184 [4096,4096]
+289: 3815612416 blk.31.attn_v.weight(2): 9437184 [4096,4096]
+290: 3825049600 output_norm.weight(0): 16384 [4096,0]
+2: 73744384 blk.0.ffn_down.weight(2): 25362432 [11008,4096]
+3. **Q4_0 / Q3_0 に量子化**: `./mme2 -m pruned quantize q4/model.safetensors`（`-3` で Q3_0）。
+3. `klatt.h`: add any phonemes the Klatt voice does not have yet to `ck_tab[]` (formants, duration, frication).
+3. `make && ./cats -a eg2-native-asr -m models -L auto -w mixed.wav` で認識します。
+3.京都:▁日本の歴史や文化に触れられる観光スポットが数多くあり、多くの観光客が訪れます。
+3: 99106816 blk.0.ffn_gate.weight(2): 25362432 [4096,11008]
+4. **片方のタワーだけ出す**: `-T` で文章タワーを外す（画像どうしの検索用）、`-V` で画像タワーを外す。
+4. `test/test_g2p.c`: add `chk(CP_XX, "...", "...")` lines.
+4.宮島:▁宮島は日本最初の世界文化遺産に登録された場所です。大小さまざまな神社や仏閣があり、自然の景観も見事です。
+48 kHz・225 秒の音声、Xeon E5-2697 v2（12 コア、AVX あり・AVX2/FMA なし）、Radeon HD 7870 XT での実測：
+4: 124469248 blk.0.ffn_up.weight(2): 25362432 [4096,11008]
+5.沖縄:▁日本だけでなく世界中から観光客が訪れる人気の観光スポットです。美しいビーチや島々、ユニークな文化が楽しめます。
+5: 149831680 blk.0.ffn_norm.weight(0): 16384 [4096,0]
+6: 149848064 blk.0.attn_k.weight(2): 9437184 [4096,4096]
+7: 159285248 blk.0.attn_output.weight(2): 9437184 [4096,4096]
+83 vs 86 on two sentences) and it is about 6x slower in the current ONNX runtime, so medium stays the default.
+8: 168722432 blk.0.attn_q.weight(2): 9437184 [4096,4096]
+8窓ごとのバッチ処理とfloat32の行列計算を維持し、同時に保持する重みを減らしています。
+9: 178159616 blk.0.attn_v.weight(2): 9437184 [4096,4096]
+<|assistant|>"
+<|im_start|>assistant
+> **Klatt output (`./tts` without `-e`) is for reference only.** It is rule-based formant synthesis: intelligible at best in English,
+> **Status.** English transcription is tested end to end on a real model (a 225 s clip comes out
+> **現状。** 英語は実モデルで最後まで動作確認済みです（225 秒の音声が正しい英文になります）。
+> [`colab/`](colab/); that path is implemented but its accuracy has not been measured. Word error
+> as correct English text). Japanese needs a Reader you train yourself with the notebook in
+> rates have not been measured either; the original authors report about 5% for English.
+> unpleasant to listen to in every language. Use `-e piper`, `-e kokoro` or `-e qwen` when the sound matters.
+> 日本語・日英混合は [`colab/`](colab/) のノートブックで Reader を学習する必要があります。この経路は実装済みですが、
+> 精度は測っていません。単語誤り率も未測定です（元の開発者は英語で約 5% と報告しています）。
+A translation CLI in dependency-free C for Preferred Networks' [PLaMo 3 Translate](https://huggingface.co/collections/pfnet/plamo-3-translate). It uses the smallest model, **0.8B** (53 languages), and can shrink it further with quantization.
+After that, they went to get ice cream. Lily's favorite flavor was chocolate, so her mommy bought her a big chocolate cone. As they were leaving the park, Lily accidentally dropped her cone and it broke into many pieces. She started to cry again.
+Already have the converted ZIP? `make bundle-english MODEL_ZIP=embeddinggemma2-native-official-v2.zip`.
+Another English voice, `en_US-lessac-high` from
+Any WAV works: 8/16/24/32-bit PCM or float, mono or multi-channel, any sample rate, any length.
+Assistant: Of course! Here's an article about autumn:
+BF16版ではトークナイザは全ケースで完全一致し、訳文は6件中5件が一致しました(残りの1件は公式側のbf16演算の丸めによる僅差の違いです)。共通部品のテストは`make test-core`(`../test/test_catseye_core.c`)です。
+Build switches: `make OPENMP=0` (single thread), `make GPU=0` (no GPU code), `make GPU=1` (require it).
+But then, something unexpected happened. The hairy dog came running towards Lily and licked her face. Lily stopped crying and laughed. She realized that even though her ice cream cone broke, she still had a great day with her family.
+By default one thread per physical core is used (`-j N` to change; hyper-threads make it slower).
+CMUdict ([BSD-style license](https://github.com/cmusphinx/cmudict/blob/master/LICENSE), (c) Carnegie Mellon University) supplies the
+Cat's eyeのチェックアウトのルートから`inkling/`に移動してビルドします。ビルドには`make`とC11対応コンパイラが必要です。`inkling`と`inkling_quantize`が生成されます。
+Checked against qwentts.cpp (`--dump`): the 14 prompt token ids and all 16 prompt embeddings match exactly, prefill logits
+Cで実装したニューラルネットライブラリと、その応用プログラムです。
+Download once into `models/` (en_US-lessac-medium as `en.onnx`, pt_BR-faber-medium as `pt.onnx`, plus the `.onnx.json` files)
+EG2L v3として大きな行列だけを量子化し、正規化係数・深さ方向畳み込み・クリップ境界はFP32を維持します。
+Each expected phoneme is reported `ok`, `weak` (matches but scores < 60), `substituted` (with what was heard),
+Each header can be included on its own.
+Effect on `pcheck` scores (piper medium, same expected phonemes; piper's sampling noise makes single runs vary by a few points):
+EmbeddingGemma 2 の段階別モード（`eg2-features`、`eg2-subsample`、`eg2-layer`、`eg2-conformer`、
+EmbeddingGemma 2（`eg2e`）とは構造が違うため、別ファイルにしています。汎用部品は `../catseye.h` にあります。
+Enter system prompt (optional): You are a writer. You can write beautiful articles.
+Environment: `CATS_SIMD=scalar\|avx\|avx2\|avx512\|auto`, `OMP_NUM_THREADS`, `CATS_GPU=off\|auto\|N`.
+Every layer (dense, convolution, deconvolution, batch normalization) accumulates the **mean** gradient over the batch,
+Examplain Mt. Fuji.<|im_end|>
+FP32またはFP16のエンコーダを、256要素ごとのスケール付きINT8へ変換できます。NumPyが必要です。
+For OpenCode 2, use the bundled [opencode.json](opencode.json). From the project you want OpenCode to work on, set `OPENCODE_CONFIG` to the absolute path to that file in your Cat's eye checkout.
+From the root of the Cat's eye checkout, enter `inkling/` and build. You need `make` and a C11 compiler. The build produces `inkling` and `inkling_quantize`.
+GGML type 8 tensors, so Q8_0 GGUFs work for the LLM runtime too. Matrices stay Q8_0 in memory; convolutions run in float.
+GPU のテストは GPU がなければスキップされます。
+Generate a single reply, start an interactive conversation, or read a prompt from a UTF-8 text file.
+Header-only C, built on the same conventions as the rest of catseye.
+Hugging Face から公開済みの重みを取得し、次の2ファイルを作ります。
+If you already have a file produced by `inkling_quantize`, pass its path to `-m` and skip this step. To convert the original checkpoint, download the required files with the [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/en/guides/cli).
+If you change the server port or context length, update `settings.baseURL` or `limit.context` in the provider configuration. The API model ID is `inkling`. [OpenCode custom provider documentation](https://opencode.ai/docs/models/#compatible)
+Image-to-3D with [microsoft/TRELLIS.2-4B](https://huggingface.co/microsoft/TRELLIS.2-4B), using the f16 GGUF conversion
+Implemented and exact: the head (`blk.64.*`, Q4_0, not Hadamard folded) drafts N tokens, the main model verifies them in
+In addition to its vibrant colors, autumn is also known for its crisp, cool air and the smell of wood smoke. The scent of burning leaves and the sound of crackling firep
+Inference of LLM model in pure C.
+Inklingはモデルファイルをメモリマップし、推論に使うエキスパートを必要に応じて読み込みます。エキスパートの重みがメモリに収まりきらない場合は、自動でエキスパートキャッシュを使います。読み込みが頻繁に発生する環境では、SSDの速度が生成速度に影響します。まずは既定のエキスパート数とループ回数で試してください。ストレージからの読み込みに時間がかかる場合は、`--topk 6`で読み込む量を減らせますが、回答の品質に影響することがあります。
+Japanese and English FLEURS sentences; real intra-sentence code switching
+Japanese characters and English words in the same utterance. English word
+Japanese: Kokoro's own Japanese front end (misaki + pyopenjtalk, pitch-accent marks) is not reproduced; the mora IPA from
+Just include header files in your project.
+Known limits: the recognizer is multilingual and leans toward English; Mandarin tone tokens are masked.
+Kokoro and Qwen3-TTS will add natural Japanese. Klatt Japanese is intelligible-sounding speech from rules but a multilingual
+LLaMA-style text generator that reads GGUF files.
+Makefile                   build, tests, model helpers (make help)
+Makefile                   ビルド・テスト・モデル補助（make help）
+Measured on 225 s of 48 kHz speech, Xeon E5-2697 v2 (12 cores, AVX but no AVX2/FMA), Radeon HD 7870 XT:
+Needed memory size: 2443710464 (25704MB)
+Needs ~14 GB of RAM (the weights are repacked at load, see below; the file stays mapped but is only paged in once),
+Neural network library and applications in C.
+Neural network library written in C and Javascript
+Next step: run `trellis_info` on each file and implement the forward passes against those names.
+No bilingual trained weights are distributed in this source archive, and real
+OMP_WAIT_POLICY=PASSIVE ./inkling -m inkling-q4.safetensors \
+OMP_WAIT_POLICY=PASSIVE ./inkling -m majorana.safetensors -p "Explain why the sky is blue in one sentence." --threads 12 -v
+OPENCODE_CONFIG=/path/to/catseye/inkling/opencode.json \
+Observed: stages agree within 0.1-5% rms (the GGUF is quantized, the reference fp32); final audio log-spectrum differs by
+Ok▁here▁is▁a▁brief▁about▁Okinawa:
+On macOS, install OpenMP with `brew install libomp` before building for multithreaded inference. You can build for a single thread with `make OPENMP=0`.
+On macOS, the expert cache is sized from the memory available at startup, so close other large apps before running. Keep the model file on the internal SSD: on an 8 GB M1, the Q3 file generates about 3.5 tokens/s from the internal SSD, while reading the Q4 file from a USB SSD ran below 1 token/s.
+On the test machine a 640x488 picture (234 tokens) takes ~10 s in the vision tower and ~50 s for the LLM to read the tokens.
+Once upon a time, there was a little girl named Lily. One day, she went to the park with her mommy and daddy. They had a picnic and ate sandwiches with peanut butter and jelly. Lily loved peanut butter the best.
+Open `colab/EmbeddingGemma2_English_Japanese_Mixed_Colab.ipynb` to train
+OpenCode 2では、付属の[opencode.json](opencode.json)を使います。OpenCodeで作業するプロジェクトに移動し、手元のCat's eyeチェックアウトにある設定ファイルの絶対パスを`OPENCODE_CONFIG`に指定してください。
+PLaMo固有の部分(設定、重み名、サンドイッチnormのデコーダ層、PFML3プロンプト)だけが`plamo/`にあり、汎用部品は`../catseye.h`に入っています:
+Peak memory is about 1.6 GB. The Mac app that inspired this project reports 15 minutes of audio in
+Please tell me about Okinawa.
+Portuguese checking has only been tested with synthetic posteriors (`test/test_pcheck.c`), not real speech.
+Preferred Networks の翻訳特化LLM [PLaMo 3 Translate](https://huggingface.co/collections/pfnet/plamo-3-translate) を、C(依存ライブラリなし)で動かす翻訳CLIです。標準では最小の **0.8B**(53言語)を使い、量子化でさらに小さくできます。
+Put the eight `*_f16.gguf` files (about 14 GB total) plus the DINOv3 GGUF in `models/`.
+Python が必要なのは、モデルファイルを最初に変換するときだけです。
+Python（transformers, float32）の出力との照合：
+Q2 すべて 45 MB・0.015（崩れる）、Q3 + MLP Q2 50 MB・0.83、Q4 + MLP Q2 55 MB・0.84。Q2 を使うには、その精度に合わせた再学習（`--bits 2 --mlp-bits 2` など）が要ります。
+Quantize (matmul `.weight` tensors only; norms, biases, conv taps stay f16):
+Results match across all of these to float rounding: same words, scores within about 0.01.
+Run `./cats -a cpu-info` to see what the CPU offers. `./cats help` lists every mode.
+Run `./plamo` for all options: `-s` source language, `-c` reference context, `-g src=tgt` glossary, `--polite`/`--plain` Japanese register, `-v` timing. Language codes are lowercase: `en` `ja` `zh-hans` `zh-hant` `ko` `fr` `de` `ja-easy` ...
+Run `make help` for project commands. `make test` runs the library tests (`test/`: finite-difference gradient check of every layer type, batch-norm / augmentation / safetensors / quantization / GEMM checks, small end-to-end training runs). Build transcription with `make -C transcript`
+Start the server from `inkling/`. This command matches the context and output limits in the bundled OpenCode 2 configuration.
+Synthesis of a short sentence takes about 1.5x its duration on a multi-core CPU (Conv / ConvTranspose use OpenMP).
+Tell me a joke.</s>
+The Klatt voice is recognized well in English but Portuguese Klatt speech is not recognized reliably, so
+The Piper and Kokoro voices were trained on espeak-ng phonemes, so feed them espeak-like phonemes from a dictionary:
+The `PTQ1_0` GGUF (ternary weights, 1.75 bit/weight, 6 GB) is used as it is.
+The base checkpoint has no named speakers; the voice is whatever the sampler lands on, so use `--seed` to repeat a voice.
+The built-in English rules (NRL letter-to-sound) are a fallback and often put the stress in the wrong place (`hɛˈloʊ`).
+The chat API supports text input, JSON responses, SSE streaming with `"stream":true`, thinking text, and function calls with tool results in the conversation history. Function selection supports `auto` and `none`.
+The default output is about 15.5 GB. Allow disk space for both the checkpoint and the converted file. Use a machine with around 32 GB of RAM for conversion, since the converter holds the output in memory before writing it.
+The f16 files are big, so check Q4 against a small Q8_0 reference instead (half the size, near-lossless):
+The large matrices are stored as float16 and widened to float32 on load. On the English model the
+The model reads raw text (no G2P step) and picks the language from `-L` (`en` / `pt` / `ja`, or any model language name).
+The model thinks first (`<think> ... </think>`) and then answers. `--no-think` skips the reasoning
+The new `-L auto` mode uses a **jointly trained single CTC Reader and vocabulary**
+The next step down would be restricting the vocabulary (the 107,520 x 1536 embedding and output matrices are nearly 40% of the model) to the languages you use; that is not implemented. `--fast` is plain GGML Q4_0 (faster to produce, slightly worse).
+The older flags `-R reader.eg2r -Q table.eg2q -z vocab.txt` still work with unpacked files.
+The same code base also holds a small ONNX runtime with an RNN-T speech recognizer, and a
+The server listens on `127.0.0.1` and handles one inference request at a time. A longer context uses more RAM. To check the server and send a short prompt, run the following from another terminal.
+The step-by-step EmbeddingGemma 2 modes (`eg2-features`, `eg2-subsample`, `eg2-layer`,
+The tests use synthetic models, so they check that every stage computes what the reference math says,
+The text is printed to standard output.
+Thinking MachinesのInkling 2 Miniを、手元のCPUで動かせます。端末でのテキスト生成や対話に加え、OpenAI互換APIを通じてOpenCodeなどのクライアントからも使えます。付属の変換ツールは、量子化したテキスト用の重み、トークナイザー、モデル設定を1つのsafetensorsファイルにまとめます。モデルの詳細と重みのライセンスは、[Inkling 2 Miniのモデルカード](https://huggingface.co/thinkingmachines/Inkling-2-Mini)を参照してください。
+This downloads the published weights from Hugging Face and writes two files:
+Use Q3 experts and Q4 attention and vocabulary tables to reduce the model file to about 11.9 GB. You can convert it on a machine with more RAM, then copy the resulting file to the inference machine.
+Use `make legacy` for the original root training examples.
+Use the `-mtp.gguf` as MODEL, or `--mtp FILE` to take the head from it.
+User: Help me to write an article about autumn.
+Verified: generation matches expectations in English and Japanese (17 x 23 = 391, multi-turn memory, "日本の首都は東京です。"),
+Voice cloning (speaker encoder, `--ref-wav`) is not implemented.
+WAV は 8/16/24/32bit の PCM または float、モノラルでも多チャンネルでも、サンプルレート・長さを問いません。
+What made the difference:
+While they were eating, a big dog came running towards them. The dog was very hairy and scared Lily. She didn't like the dog and started to cry. Her mommy and daddy quickly picked her up and they all ran away from the dog.
+With the BF16 weights the tokenizer matched on every case and 5 of 6 translations were identical (the other differs only through the reference's bf16 rounding). The shared building blocks are tested by `make test-core` (`../test/test_catseye_core.c`).
+Xeon E5-2697 v2（12 コア、AVX のみ）での 1 枚あたり（モデル読み込みを除く）：
+You are a helpful assistant.</s>
+[![Acceleration](https://img.shields.io/badge/accel-AVX2%20%7C%20AVX%20%7C%20OpenMP%20%7C%20GPU-20232a.svg)](#speed)
+[![Acceleration](https://img.shields.io/badge/accel-AVX2%20%7C%20AVX%20%7C%20OpenMP%20%7C%20GPU-20232a.svg)](#速度)
+[![Language](https://img.shields.io/badge/language-C11-20232a.svg)](#repository-map)
+[![Language](https://img.shields.io/badge/language-C11-20232a.svg)](#ファイル構成)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+[![License: MPL 2.0](https://img.shields.io/badge/license-MPL--2.0-5b5bd6.svg)](#license)
+[![License: MPL 2.0](https://img.shields.io/badge/license-MPL--2.0-5b5bd6.svg)](#ライセンス)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://raw.githubusercontent.com/yui0/catseye/master/catseye.ipynb)
+[AtomicChat/Ternary-Bonsai-2.5-27B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Ternary-Bonsai-2.5-27B-Uncensored-GGUF)
+[EmbeddingGemma 2 Transcribe](https://eg2.haku.sh/) のネイティブ実装です。音声エンコーダ、リーダー、
+[English](README.md)
+[INST] 日本のおすすめの観光地を教えてください。 [/INST]▁▁日本は四季折々の美しい景観や文化、歴史的建築物など、多くの人々を魅了し引き込む観光スポットが数多くあります。おすすめの観光スポットを以下に紹介します。
+[LocalAI-io/TRELLIS.2-4B-GGUF](https://huggingface.co/LocalAI-io/TRELLIS.2-4B-GGUF) (same files as trellis2cpp). Reuses `../pronunciation/gguf.h`.
+[MPL-2.0](https://mozilla.org/MPL/2.0/). Model weights keep their own licenses (the EmbeddingGemma 2
+[MPL-2.0](https://mozilla.org/MPL/2.0/)。モデルの重みはそれぞれのライセンスに従います
+[Project overview](../README.md) · [日本語](README.ja.md)
+[Ternary-Bonsai-2.5-27B](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) (PrismML, Apache-2.0) on the CPU with catseye.
+[`google/embeddinggemma-2`](https://huggingface.co/google/embeddinggemma-2)（テキスト・画像・動画・音声を共通の 768 次元空間に写すモデル）の
+[`mistralai/Mistral-Multimodal-Embed-1B`](https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B)（画像・動画・多言語テキストを共通の 1024 次元空間に写す対照学習モデル、Apache-2.0）の
+[rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/lessac/high), runs with `-v en_high` after saving
+[プロジェクト全体](../README.ja.md)
+[日本語](README.ja.md)
+about 3 seconds on Apple Silicon; this program does not reach that without a modern GPU path.
+achieved tok/s: 2.298226
+achieved tok/s: 5.143900
+achieved tok/s: 5.354976
+achieved tok/s: 5.467835
+achieved tok/s: 515.151515
+and package the joint Reader. The default Colab demonstration mixes separate
+and run it from that directory so its default `models/` path resolves there.
+and the bias is updated by the optimizer together with the weights. The learning rate `eta` therefore means the same
+because pykakasi does not segment pure hiragana). Piper has no Japanese voice, so only the Klatt engine speaks Japanese for now;
+bench/                     micro-benchmarks (GEMM, SIMD, INT8)
+bench/                     マイクロベンチ（行列積・SIMD・INT8）
+beside one another is **not** equivalent to joint bilingual training.
+boundaries are indicated by U+2581 (`▁`) vocabulary prefixes.
+cat doc.txt | ./plamo -m models/q4 -t en -l       # 1行ずつ訳す
+cat doc.txt | ./plamo -m models/q4 -t en -l       # one line at a time
+cats.c                     command line program
+cats.c                     コマンドライン本体
+cats_*.h  catseye*.h       the library headers (see above)
+cats_*.h  catseye*.h       ライブラリのヘッダー（上の表）
+cc -O3 -fopenmp -I. bench/bench_eg2.c -lm -o bench_eg2 && ./bench_eg2   # GEMM speed
+cc -O3 -fopenmp -I. bench/bench_eg2.c -lm -o bench_eg2 && ./bench_eg2   # 行列積の速度
+cd .. && ./tts -e kokoro -L pt -t "Olá mundo, bom dia." -o pt.wav      # -v NAME picks another voice, --f32 dequantizes the weights
+cd .. && ./tts -e qwen -L ja -t "こんにちは、ありがとうございます。" -o ja.wav      # --seed N, --greedy
+cd tests && python3 check_reference.py ../hf-0.8b ../models/q4
+cheap to batch (memory-bound hardware); try it on your machine. Not combinable with `--mmproj`.
+colab/                     generated notebooks (rebuild: python3 tools/make_eg2_colab.py)
+colab/                     生成済みノートブック（作り直し：python3 tools/make_eg2_colab.py）
+compared byte for byte). Its separate LoRA GGUF is not supported; use the merged PTQ1_0.
+cp eg2_pruned/tokenizer.eg2t web/models/q4_pruned/
+cp models_fp16/en.eg2m models_int8/
+cp pruned/tokenizer.mm2t models/mme2_txt_q4/
+cp pruned/tokenizer.mm2t q4/
+curl -LO https://huggingface.co/cstr/kokoro-82m-GGUF/resolve/main/kokoro-82m-q8_0.gguf && mv kokoro-82m-q8_0.gguf kokoro-q8.gguf
+curl -fsS http://127.0.0.1:8080/v1/chat/completions \
+curl -fsS http://127.0.0.1:8080/v1/models
+differ by 1% rms, and the first generated frame (16 codes) is identical. Later greedy frames drift (Q8 activation rounding,
+drafting (checked: identical text for N = 1, 2 with `--greedy`). The recurrent state of rejected rows is rolled back by pointer swap.
+echo "Hello, world." | ./plamo -m models/q4 -t ja --polite
+encoder, rebuilds a Japanese word list and trains a reader, then writes `ja.eg2m`. To build the English
+f32 instead of f16 KV cache). The codec decoder alone matches the reference waveform to 0.7% rms (`test/test_qwen_codec`).
+ffn layers's dimension: 11008
+ffn layers's dimension: 768
+fixtures/                  small synthetic model files used by the tests
+fixtures/                  テストが使う小さな合成モデル
+for comparison, and `tts --from-ipa` synthesizes an IPA string directly.
+for f in qwen-talker-0.6b-base-Q8_0 qwen-tokenizer-12hz-Q8_0; do curl -LO https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/main/$f.gguf; done
+for more information, see example/
+for v in af_heart pf_dora jf_alpha; do   # English, Brazilian Portuguese, Japanese
+from <https://huggingface.co/rhasspy/piper-voices>. Running them needed these operators added to
+hf download SyzygyResearch/Majorana-1 --local-dir Majorana-1 --exclude "assets/*"
+hf download pfnet/plamo-3-translate-0.8b --local-dir hf-0.8b
+hf download thinkingmachines/Inkling-2-Mini \
+hidden dim: 11008
+huggingface-cli download google/embeddinggemma-2 --local-dir eg2_hf
+huggingface-cli download mistralai/Mistral-Multimodal-Embed-1B --local-dir mme_hf     # 2.5 GB
+images are read correctly (a newspaper front page: name, date, headlines), and the graph was cross-read against the PrismML
+implementation of [EmbeddingGemma 2 Transcribe](https://eg2.haku.sh/): the audio tower, the reader,
+it as `models/en_high.onnx` + `en_high.onnx.json`. By the `pcheck` score it is not clearly better than the medium voice (91 vs 85 and
+its dense/deconvolution layers by the batch size.)
+key #0: general.architecture (8)
+key #10: general.file_type (4)
+key #11: tokenizer.ggml.model (8)
+key #12: tokenizer.ggml.tokens (9)
+key #13: tokenizer.ggml.scores (9)
+key #14: tokenizer.ggml.token_type (9)
+key #15: tokenizer.ggml.bos_token_id (4)
+key #16: tokenizer.ggml.eos_token_id (4)
+key #17: tokenizer.ggml.unknown_token_id (4)
+key #18: general.quantization_version (4)
+key #1: general.name (8)
+key #2: llama.context_length (4)
+key #3: llama.embedding_length (4)
+key #4: llama.block_count (4)
+key #5: llama.feed_forward_length (4)
+key #6: llama.rope.dimension_count (4)
+key #7: llama.attention.head_count (4)
+key #8: llama.attention.head_count_kv (4)
+key #9: llama.attention.layer_norm_rms_epsilon (6)
+layers.0.attention.wk.weight(2): 9437184 (4096,4096)
+layers.0.attention.wo.weight(2): 9437184 (4096,4096)
+layers.0.attention.wq.weight(2): 9437184 (4096,4096)
+layers.0.attention.wv.weight(2): 9437184 (4096,4096)
+layers.0.attention_norm.weight(0): 16384 (4096,0)
+layers.0.feed_forward.w1.weight(2): 25362432 (4096,11008)
+layers.0.feed_forward.w2.weight(2): 25362432 (11008,4096)
+layers.0.feed_forward.w3.weight(2): 25362432 (4096,11008)
+layers.0.ffn_norm.weight(0): 16384 (4096,0)
+layers.1.attention.wk.weight(2): 9437184 (4096,4096)
+layers.1.attention.wo.weight(2): 9437184 (4096,4096)
+layers.1.attention.wq.weight(2): 9437184 (4096,4096)
+layers.1.attention.wv.weight(2): 9437184 (4096,4096)
+layers.1.attention_norm.weight(0): 16384 (4096,0)
+layers.1.feed_forward.w1.weight(2): 25362432 (4096,11008)
+layers.1.feed_forward.w2.weight(2): 25362432 (11008,4096)
+layers.1.feed_forward.w3.weight(2): 25362432 (4096,11008)
+layers.1.ffn_norm.weight(0): 16384 (4096,0)
+layers.31.attention.wk.weight(2): 9437184 (4096,4096)
+layers.31.attention.wo.weight(2): 9437184 (4096,4096)
+layers.31.attention.wq.weight(2): 9437184 (4096,4096)
+layers.31.attention.wv.weight(2): 9437184 (4096,4096)
+layers.31.attention_norm.weight(0): 16384 (4096,0)
+layers.31.feed_forward.w1.weight(2): 25362432 (4096,11008)
+layers.31.feed_forward.w2.weight(2): 25362432 (11008,4096)
+layers.31.feed_forward.w3.weight(2): 25362432 (4096,11008)
+layers.31.ffn_norm.weight(0): 16384 (4096,0)
+llama.cpp fork. Not verified: the logits and the image embeddings were not compared numerically against llama.cpp (in one test the
+macOSでは、起動時に空いているメモリ量からエキスパートキャッシュの大きさを決めます。実行前に、メモリを多く使うアプリを閉じておいてください。モデルファイルは内蔵SSDに置いてください。8 GBのM1では、内蔵SSDのQ3ファイルで毎秒約3.5トークン生成できました。一方、USB接続のSSDからQ4ファイルを読み込んだ場合は毎秒1トークン未満でした。
+macOSで複数のスレッドを使うには、ビルド前に`brew install libomp`でOpenMPを導入します。1スレッドで動かす場合は`make OPENMP=0`でビルドできます。
+machine (AVX only); `CATS_SIMD=avx` forces the AVX path on an AVX2 CPU, `test_ptq1_0` checks the AVX2 kernels when it runs on one.
+magic: ggjt ver 3
+magic:46554747
+make                                     # plamo and plamo_quantize
+make                                     # plamo と plamo_quantize
+make                       # ./cats を作る（OpenMP。EGL/GLESv2 のヘッダーがあれば GPU 対応も）
+make                       # builds ./cats  (OpenMP; GPU support if EGL/GLESv2 headers exist)
+make && make test
+make fp16-models           # models_fp16/ を作る（エンコーダ 1.22 GB → 0.62 GB）
+make fp16-models           # writes models_fp16/ (encoder 1.22 GB -> 0.62 GB)
+make mmproj       # optional: the vision tower (0.6 GB), for image input
+make model        # downloads models/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf (6 GB)
+make model-uncensored  # or the Uncensored variant (AtomicChat, same format): models/Ternary-Bonsai-2.5-27B-Uncensored-PTQ1_0.gguf
+make test                  # 44 C tests and 7 Python tests, about 4 minutes
+make test                  # 全 C・Python テスト（環境で所要時間が変化）
+make test-smoke            # 4 focused tests, seconds
+make test-smoke            # 重点4件、数秒
+make test_tok && ./test_tok mme.mm2t < lines.txt
+make web                                   # eg2e_web.js（単スレッド）と eg2e_web_mt.js（pthread）、どちらも WASM SIMD
+make web-mme2                      # mme2_web.js/.wasm（単スレッド）と mme2_web_mt.js/.wasm（pthread）
+max sequence length: 2048
+max sequence length: 256
+max sequence length: 4096
+memory: 1040.07 MB (1090593536 bytes)
+memory: 520.07 MB (545334016 bytes)
+mixed-language accuracy remains untested. `-L auto` deliberately errors when
+mkdir llama2
+model read "ASTRONAUTS LAND ON PLAIN" as "... ON MOON"; resolution or the model, not determined), and the AVX2/FMA kernels
+n_embd: 4096
+n_tensors:291
+n_vocab: 32000
+norm.weight(0): 16384 (4096,0)
+not recognition accuracy. The GPU test is skipped when no GPU is present.
+number of key/value heads: 32
+number of key/value heads: 6
+number of layers: 32
+number of layers: 6
+number of query heads: 32
+number of query heads: 6
+one batch, and a draft is accepted only if it equals the token sampled from the main model, so the output is the same as without
+output.weight(2): 73728000 (4096,32000)
+packages in Colab instead, use `colab/EmbeddingGemma2_Native_Colab.ipynb`.
+phones and the stress; the ARPAbet -> IPA step is a small decision tree per phone fitted to espeak-ng output over the whole dictionary
+plus the KV cache (`-c`, 128 KB per token), plus ~2 GB for the vision tower. Measured on a Xeon E5-2697 v2
+python3 export.py llama2_7b.bin --meta-llama llama2
+python3 export.py llama2_7b_q8.bin --meta-llama ./llama/ --version 2
+python3 tools/eg2_bundle.py --from-zip old.zip --out models   # repack an older ZIP
+python3 tools/eg2_bundle.py --from-zip old.zip --out models   # 古い ZIP を詰め直す
+python3 tools/eg2_bundle.py --to-int8 models_fp16/encoder.eg2m --out models_int8
+python3 tools/eg2_bundle.py --verify models/encoder.eg2m      # list the contents
+python3 tools/eg2_bundle.py --verify models/encoder.eg2m      # 中身を一覧
+python3 tools/eg2_embed_tokenizer.py eg2_hf/tokenizer.json eg2.eg2t
+python3 tools/eg2_prune.py eg2_hf eg2_pruned          # model.safetensors と tokenizer.eg2t（語彙 26万 → 約3.8万）
+python3 tools/make_lexicon_en.py            # downloads CMUdict, writes models/lexicon_en.txt (125k words, 2.8 MB)
+python3 tools/mme2_prune.py mme_hf pruned
+python3 tools/mme2_prune.py mme_hf pruned                       # --ascii / --cjk で語彙数、--corpus で必須語、--all-latin で欧州語
+python3 tools/mme2_reference.py mme_hf ref --text "a cat" "夕焼けの海" --image a.png b.png
+python3 tools/mme2_tokenizer.py mme_hf/tokenizer.json mme.mm2t                        # テキスト検索に必要（1 回だけ）
+python3 tools/phoneme_logits.py --wav x.wav --out x.cpost --vocab models/vocab.txt
+python3 tools/prepare_eg2_native.py --download --preset official-v2 --out models
+python3 tools/prepare_eg2_native.py --list-models              # other sources and presets
+python3 tools/prepare_eg2_native.py --list-models              # ほかの入手先とプリセット
+python3 web/serve.py               # COOP/COEP 付き（マルチスレッドに必要）→ http://localhost:8000/web/mme2.html
+python3 web/serve.py 8000                  # http://localhost:8000/web/ を開く（COOP/COEP ヘッダー付き）
+recognizer scores it low (the same holds for Klatt Portuguese), so use it for the pipeline, not as a reference voice.
+replace token embeddings between `<|vision_start|>` and `<|vision_end|>`. The vision weights are expanded to float32 at load.
+reproducible), Ceil; INT64 open-end sentinels in initializers; `CATS_ONNX_DEBUG=1` dumps the inputs of a failing node.
+requires training/validation audio containing actual Japanese/English switches.
+run_tests.sh               C と Python の全テスト
+run_tests.sh               all C and Python tests
+safetensors のヘッダーに `Q4_0` / `Q3_0` 型を持つので、他のツールでは読めません（この C 実装専用）。
+safetensors読み込み(F32/F16/BF16/Q4_0/Q8_0)、量子化GEMM、YaRN RoPE、KVキャッシュ付きGQAアテンション、オフセット付きRMSNorm、Unigramトークナイザ。
+seed: 1695190827
+seed: 1696830285
+seed: 1696832044
+seed: 1696836176
+seed: 1696919955
+server. Python is only needed once, to convert the model files.
+source /root/image/emsdk/emsdk_env.sh
+string: LLaMA v2(8)
+string: llama(5)
+test/                      regression tests
+test/                      回帰テスト
+the first two of four position sections, GELU(tanh) MLP, 2x2 merge to 5120). The image is resized with `smart_resize`
+thing in every layer. (Earlier versions averaged only in convolution layers; to keep an old setup, multiply `eta` of
+time and are meant for debugging and for checking a new model against reference output.
+time. Handy commands:
+tok_embeddings.weight(2): 73728000 (4096,32000)
+token id: 1 2277 38 35 3379 4080 29901 13 12148 35 119 514 35 1004 35 12717 35 20434 1099 2766 49 13 13 2277 38 35 5103 29901 13
+token id: 1 29961 25580 29962 35 43452 43612 30199 43958 30533 30396 43970 42730 30267 35 29961 29914 25580 29962
+token id: 1 94 25580 29962 35 11921 35 275 35 29911 554 9029 35 392 35 3525 35 1867 35 76 35 657 35 12711 66 35 94 50 25580 29962
+token id: 11889 29901 1128 526 366 66 4683 366 2691 66 4007 22137 29901
+tokens costs 1.7x one token, giving 3.8 tokens/s against 4.05 without drafting (N = 2: 2.7). It only pays off where tokens are
+tools/                     Python: model conversion, bundling, Colab generators, Japanese training
+tools/                     Python：モデル変換、バンドル、Colab 生成、日本語学習
+transformer dimension: 288
+transformer dimension: 4096
+type: 5 (32000)
+type: 6 (32000)
+type: 8 (32000)
+value: 11008
+value: 897988541
+vocabulary size: 32000
+wasm とネイティブの出力は一致を確認しています（コサイン 1.000000）。
+weights are under Google's Gemma terms).
+weights round-trip with a relative error of 2e-7 and the transcript is unchanged.
+wget https://huggingface.co/kchoi/llama2/raw/main/llama-2-7b/params.json
+wget https://huggingface.co/kchoi/llama2/resolve/main/llama-2-7b/consolidated.00.pth
+word search and decoding all run in one small executable, with no PyTorch, no ONNX Runtime and no
+© 2016–2026 Yuichiro Nakada
+このプログラムは最新の GPU 経路がなければそこまでは出ません。
+このモデルにプロンプトはありません。文章はそのまま埋め込みます。
+これ以上小さくするなら、語彙表(107,520語×1536次元の埋め込みと出力層で全体の4割弱)を使う言語だけに絞る方法が次の候補です(未実装)。`--fast`はGGML標準のQ4_0(量子化は速いが少し劣ります)。
+ただし少ない例での確認です。これ以上は、このモデルを蒸留・再学習して小さくする必要があります。
+どの組み合わせでも結果は浮動小数点の丸め誤差の範囲で一致します（単語は同じ、スコア差は約 0.01 以内）。
+エキスパートをQ3、アテンションと語彙テーブルをQ4にすると、モデルファイルは約11.9 GBになります。メモリに余裕のあるマシンで変換してから、推論を行うマシンへファイルをコピーできます。
+オプションは`./plamo`で表示します。`-s`で原文の言語、`-c`で参照文脈、`-g 原語=訳語`で用語集、`--polite`/`--plain`で日本語の文体、`-v`で速度表示です。言語コードは`en` `ja` `zh-hans` `zh-hant` `ko` `fr` `de` `ja-easy`などの小文字です。
+サーバーのポートやコンテキスト長を変えた場合は、設定ファイルの`settings.baseURL`や`limit.context`も合わせて変更してください。APIに渡すモデルIDは`inkling`です。[OpenCodeのカスタムプロバイダー設定](https://opencode.ai/docs/models/#compatible)
+サーバーの待受先は`127.0.0.1`です。推論リクエストは1件ずつ処理します。コンテキスト長を増やすとメモリ使用量も増えます。別の端末で接続を確認し、短い質問を送ってみてください。
+チャットAPIは、テキスト入力、JSON応答、`"stream":true`を指定した場合のSSE配信、思考テキスト、関数呼び出しとツール結果の履歴に対応します。ツールの選択方法は`auto`と`none`を指定できます。
+テストは合成モデルを使うので、各工程が基準の計算どおりに動くことを確かめるもので、認識精度を測るものではありません。
+デバッグや、新しいモデルを参照出力と照合するためのものです。
+トークナイザーは日英・絵文字・結合文字・改行・タブ・全角・ランダム混合の 435 行で HF と ID が完全一致。
+トークン埋め込み表は 16 行ごとに回転するので、1 トークンの参照は 16 行ぶんの展開だけで済みます（約 0.1 ms）。
+ビルドスイッチ：`make OPENMP=0`（1 スレッド）、`make GPU=0`（GPU コードなし）、`make GPU=1`（必須にする）。
+ピークメモリは fp32 モデルで 約 1.8 GB、Q4 で 約 0.3 GB。キャッシュ済みの画像は即時です。
+ピークメモリは約 1.6 GB です。元になった Mac アプリは Apple Silicon で 15 分の音声を約 3 秒と報告していますが、
+ファイル未作成の場合は明示的なエラーを返します。日英を分けて学習した Reader を単に
+全レイヤー(全結合・畳み込み・逆畳み込み・バッチ正規化)がバッチ平均の勾配を使い、バイアスも重みと同じオプティマイザで更新します。そのため学習率`eta`はどのレイヤーでも同じ意味になります。以前は畳み込みだけが平均、他は合計でした。以前の設定を保つには、全結合・逆畳み込みレイヤーの`eta`にバッチサイズを掛けてください。
+写真の整理で使うなら、実際の写真で fp32 と順位を比べてから選んでください。
+写真の整理・検索の用途なら、全部 Q4 で実用的です。順位の細かい違いが気になる場合は `-K vision_tower,embed_vision` が効率的です。
+処理時間は78.36秒から76.83秒、認識結果は全文一致でした。各1回の計測値です。
+動画（時間エンコーダ）は未対応です。
+単語検索、デコードまで、すべて小さな実行ファイル1つで動き、PyTorch も ONNX Runtime もサーバーも要りません。
+各ヘッダーは単独で include できます。
+合体しても、混合言語モデルにはなりません。日本語CER、英語WER、混合文CER／言語切替地点を
+同じコードに、小さな ONNX ランタイムと RNN-T 音声認識、GGUF を読む LLaMA 系のテキスト生成も入っています。
+変換済みの ZIP がある場合は `make bundle-english MODEL_ZIP=embeddinggemma2-native-official-v2.zip`。
+大きな行列を float16 で保存し、読み込み時に float32 に戻します。英語モデルでは重みの相対誤差は 2e-7 で、
+実モデルではエンコーダが618,731,120バイトから321,459,824バイトになります。
+対話モードでは終了まで会話がKVキャッシュに残ります。`Ctrl+D`で終了できます。`-s`でシステムメッセージを指定し、`--think`でモデルの思考内容を表示できます。`-n`は生成トークン数の上限で、既定は512です。`-c`はコンテキスト長で、既定は4096です。思考を短めにするには`--effort low`、処理時間を表示するには`-v`を使います。
+展開済みのファイルには、従来の `-R reader.eg2r -Q table.eg2q -z vocab.txt` も使えます。
+形式は GGML の Q4_0 / Q3_0 に近いもの（`../catseye.h`）。2 次元の重みだけを量子化し、正規化の重みと 4 次元のパッチ畳み込み（1.2 MB）は bf16 のままです。
+従来のルート直下の学習サンプルは`make legacy`でビルドできます。ライブラリのAPIとサンプルは[英語のREADME](README.md#features)を参照してください。
+文字起こしは変わりませんでした。
+文章は検索クエリ用のプロンプト（`task: search result | query: `）、写真の説明文など候補側の文章は文書用（`title: none | text: `）で埋め込みます。`-r` で無効にできます。
+既存のスクリプトを使って学習する場合、`tools/eg2_mix_vocab.py` で語彙を作り、
+既定の変換結果は約15.5 GBです。元のチェックポイントと変換後のファイルを保存できる空き容量を確保してください。変換ツールは結果を書き出すまでメモリに保持するため、変換にはRAMが32 GB程度あるマシンを使うと余裕があります。
+日本語の文字は隙間なく結合します。
+日本語の語彙を作り直してリーダーを学習し、`ja.eg2m` を出力します。英語のパッケージを Colab で作る場合は
+検索の順位は、試した文章・画像の例では fp32 と同じでした（スコアの差は約 0.01 以内）。
+汎用部品（GEMM、RoPE、注意、safetensors、RMSNorm など）は `../catseye.h` にあり、ここにはモデル固有の部分だけがあります。
+混合語彙の `▁` は主に英語単語の開始、または明示的な単語間の空白を示し、C 側の CTC 復号で半角スペースに変換されます。
+独立の検証データで測定してください。テスト用の疑似重みだけで認識品質は検証できません。
+環境変数：`CATS_SIMD=scalar\|avx\|avx2\|avx512\|auto`、`OMP_NUM_THREADS`、`CATS_GPU=off\|auto\|N`。
+画像と文章は**別々のファイル**として読み込めます（`mme2w_load` が 1 ファイルずつ受け取り、画像用と文章用の 2 枠に入れる）。
+画像と文章を合わせて約 100 MB（2.5bit）です。行列の SQNR は 2.5bit の理論限界 15.05 dB に対して 14.1 dB でした。確認は画像 14 枚（リポジトリ内の合成画像）と文章 16 文（日英）だけで、`tools/mme2_cmp.py` で再現できます。
+画像どうしの検索だけなら 180〜230 MB で済み、文章検索を使うときにだけ文章モデル（270〜350 MB）を読み込みます。
+画像どうしの検索なら Q3（180 MB）でも順位は保たれました（7 枚の画像で、類似度の順位相関 0.992・最近傍の一致 7/7、類似度の最大誤差は Q4 で 0.04、Q3 で 0.15）。
+画像の塔（8 層）の大きさと、**学習なしで量子化し直したときの**元（Q4 学習済みの bf16 復元）とのコサイン: Q4 80 MB・1.000、Q3 62 MB・0.956、
+画像の最近傍は似た画像（`paint_cat` と `paint_cat0499` など）が多く、入れ替わっています。蒸留版は Q4 の疑似量子化つきで学習してあるため、学習時から 2.5bit を想定すれば（`mme2_distill.py`）さらに上がるはずですが、未確認です。
+画像の長辺は既定 224（単スレッドの wasm で 1 枚 約 11 秒、448 だと約 41 秒。24 スレッドのネイティブ（Q4）では 448 で約 3 秒、224 で約 1 秒。別の重い処理と同時に測った値です）。
+画像は 516 枚が読み込め、残り 2 枚は拡張子が `.gif` でも中身がテキストでした（読み込み失敗は正しい動作）。1 枚 約 2.4 秒、全体で約 21 分です。
+確認した範囲（元の bf16 モデル）: テキスト 5 文・画像 7 枚（縦長・横長・正方形・拡大・縦横混在・実写・合成）で参照とのコサインが 1.000000。
+窓の長さは 30 秒（750 トークン）がモデルの上限で、これ以上は延ばせません。エンコーダは局所・因果アテンションで
+精度（fp32 の参照出力とのコサイン類似度。小さい合成データでの値）：
+約 130 トークン分の履歴しか見ないため、窓を長くしても効きません。代わりに重なりを広げると、継ぎ目の単語の
+結果は標準出力に出ます。
+聞き取りが良くなる可能性があります（`N=192` で継ぎ目ごとにエンコーダ履歴 144 トークン、Reader の右文脈 48 トークン、
+蒸留版（`models/mme2_img_small`・`mme2_txt_small`）を、[Majorana-1](https://huggingface.co/SyzygyResearch/Majorana-1) と同じ形式（ランダム符号 + ブロック Hadamard 回転 + 16×16 タイルごとの
+詳細は[メモリー計測結果](bench/int8_validation/memory.md)を参照してください。
+読み込み時にFP32へ展開するため、推論中の重みメモリ量は減りません。
+質問を1件送る例、対話を続ける例、UTF-8のテキストファイルからプロンプトを読む例です。
+重みの内訳（bf16 で 2.48 GB）: テキスト 783M（うち語彙表 235M）、画像 409M、動画 50M。小さくする手段は 4 つです。
+重みは[PLaMoコミュニティライセンス](https://plamo.preferredai.jp/)です。個人・学習・非商用(学術含む)は自由、年間売上10億円以下の商用利用は登録が必要、それを超える場合はPFNとの契約が必要です。モデルカードで最新の条件を確認してください。
+重みは画像 4.09 億・文章 5.48 億（語彙表を除く）で、Q4 なら 4.5 bit、Q3 なら 3.5 bit です。再学習なしで効くのは量子化だけでした。
+重複に近い画像の検出（コサイン 0.97 以上）は、fp32 で 68 組、Q4 で 61 組見つかり、Q4 のぶんはすべて fp32 にも含まれました。
+量子化だけでは画像 180 MB・文章 350 MB が下限です。`mme2_small.ipynb`（Colab、GPU）は、層を間引いて元モデルの出力ベクトルに合うよう再学習します
+量子化は Q4_0（4.5bit）・Q3_0（3.5bit）・**Q2_0（2.5bit）**から選べます（`mme2 quantize` の `-3` / `-2`、`-W a,b`（Q3 にする名前）、`-Z a,b`（Q2 にする名前）。
+量子化は非可逆です。元モデルを残し、用途に合う音声で認識精度を比較してください。
+長い系列（画像）は行列を一度だけ展開して通常の GEMM に渡し（速度は Q4 の約 1.25 倍の時間）、短い系列（文章）はタイルごとに展開しながら掛けます。wasm のビルドは通りましたが、ブラウザでは試していません。
+長い音声の推論では、エンコーダの計算が終わってからReaderと語彙テーブルを読み込みます。
+長い音声の窓の重なり：`CATS_EG2_OVERLAP=N`（トークン数、96〜300、既定 96。25 トークン = 1 秒）。
+長尺で計算量 約 +17%）。効果は未測定なので、同じ WAV で `CATS_EG2_OVERLAP=192 ./cats ...` と比べてください。
+音声エンコーダはそのまま再利用するため、言語検出・モデル切り替え・2回のエンコードは不要です。
+（EmbeddingGemma 2 の重みは Google の Gemma 利用条件です）。
+（`tools/mme2_distill.py`。ラベル不要、最後の 30% は Q4_0 の疑似量子化つき）。画像 24→8 層で約 80 MB、文章 14→3 層・語彙 2 万で約 87 MB の見込みです。

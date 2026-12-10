@@ -153,6 +153,74 @@ static int by_score(const void *a, const void *b)
 	return x < y ? 1 : x > y ? -1 : 0;
 }
 
+// ---- calibration (-H FILE): input second moments H = E[x x^T] of every text-tower matrix, for error feedback in -X ----------
+
+typedef struct { const char *name; int n; double cnt; float *H; } hslot;
+static hslot *hs; static int nhs;
+static void hess_hook(const cats_st_tensor *w, const float *x, size_t t)
+{
+	if (w->ndim != 2 || strncmp(w->name, "text_model.", 11) || (!strstr(w->name, "layers.") && !strstr(w->name, "text_projection"))) return;
+	const int n = (int)w->shape[1];
+	hslot *s = NULL;
+	for (int i = 0; i < nhs; i++) if (!strcmp(hs[i].name, w->name)) s = &hs[i];
+	if (!s) {
+		hs = (hslot*)realloc(hs, (size_t)(nhs + 1) * sizeof(hslot));
+		s = &hs[nhs++];
+		s->name = w->name; s->n = n; s->cnt = 0; s->H = (float*)calloc((size_t)n * n, sizeof(float));
+	}
+	if (!s->H) return;
+	float *xt = (float*)malloc((size_t)n * t * sizeof(float));
+	if (!xt) return;
+	for (size_t i = 0; i < t; i++) for (int j = 0; j < n; j++) xt[(size_t)j * t + i] = x[i * n + j];
+	#pragma omp parallel for schedule(dynamic, 8)
+	for (int i = 0; i < n; i++) {
+		const float *a = xt + (size_t)i * t;
+		for (int j = i; j < n; j++) {
+			const float *b = xt + (size_t)j * t;
+			float acc = 0;
+			for (size_t k = 0; k < t; k++) acc += a[k] * b[k];
+			s->H[(size_t)i * n + j] += acc;
+		}
+	}
+	s->cnt += (double)t;
+	free(xt);
+}
+static float *hess_find(const char *name, int n)
+{
+	for (int i = 0; i < nhs; i++) if (!strcmp(hs[i].name, name) && hs[i].n == n && hs[i].cnt > 0) return hs[i].H;
+	return NULL;
+}
+// reads FILE (one sentence per line), runs the text tower of the source model over it and fills hs[]
+static int calibrate(const char *path)
+{
+	FILE *f = fopen(path, "r");
+	if (!f) { fprintf(stderr, "mme2: cannot read %s\n", path); return -1; }
+	if (!g.have_tok || ensure_model() || !g.model.has_text) { fprintf(stderr, "mme2: -H needs -k TOKENIZER and a model with a text tower\n"); fclose(f); return -1; }
+	mme2_mm_hook = hess_hook;
+	char *line = NULL; size_t cap = 0; int lines = 0; long toks = 0;
+	int *ids = (int*)malloc(8192 * sizeof(int));
+	float v[MME2_OUT_DIM];
+	ssize_t len;
+	while ((len = getline(&line, &cap, f)) > 0) {
+		while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
+		if (len < 4) continue;
+		const int cnt = mm2t_encode(&g.tok, line, ids, 8192);
+		if (cnt < 2 || mme2_embed_text_ids(&g.model, ids, (size_t)cnt, v)) continue;
+		toks += cnt; lines++;
+	}
+	mme2_mm_hook = NULL;
+	free(ids); free(line); fclose(f);
+	for (int i = 0; i < nhs; i++) if (hs[i].cnt > 0) {	// mean
+		const float inv = (float)(1.0 / hs[i].cnt);
+		for (int a = 0; a < hs[i].n; a++) for (int b = a; b < hs[i].n; b++) {
+			hs[i].H[(size_t)a * hs[i].n + b] *= inv;
+			hs[i].H[(size_t)b * hs[i].n + a] = hs[i].H[(size_t)a * hs[i].n + b];
+		}
+	}
+	fprintf(stderr, "mme2: calibration: %d lines, %ld tokens, %d matrices\n", lines, toks, nhs);
+	return lines > 0 ? 0 : -1;
+}
+
 // ---- quantize: model.safetensors (bf16) -> Q4_0 / Q3_0 safetensors ------------------------------------
 
 static const char *dtype_name(int d) { return d == CATS_ST_F32 ? "F32" : d == CATS_ST_F16 ? "F16" : d == CATS_ST_Q4_0 ? "Q4_0" : d == CATS_ST_Q3_0 ? "Q3_0" : d == CATS_ST_Q2_0 ? "Q2_0" : "BF16"; }
@@ -160,8 +228,9 @@ static const char *dtype_name(int d) { return d == CATS_ST_F32 ? "F32" : d == CA
 // 2-D matrices whose input dim is a multiple of 32 become Q4_0 (or Q3_0, 3.5 bit); norms, scalars and the 4-D patch
 // convolution keep their dtype. The video encoder is dropped (not ported); drop_text / drop_vision remove a tower.
 // refine > 0 searches a better scale per block (slower, lower error).
-static int quantize_model(const char *dir, const char *out_path, int refine, const char *keep, int q3_all, const char *q3_words, int drop_text, int drop_vision, int q2_all, const char *q2_words, double xrate, int x_one, const char *q4_words)
+static int quantize_model(const char *dir, const char *out_path, int refine, const char *keep, int q3_all, const char *q3_words, int drop_text, int drop_vision, int q2_all, const char *q2_words, double xrate, int x_one, const char *q4_words, const char *calib, double damp)
 {
+	if (calib && xrate > 0 && calibrate(calib)) return -1;
 	char in_path[1024];
 	snprintf(in_path, sizeof in_path, "%s/model.safetensors", dir);
 	cats_st st;
@@ -202,10 +271,11 @@ static int quantize_model(const char *dir, const char *out_path, int refine, con
 				if (code < 0 || !f || cats_st_read_f32(&st, t, f)) { fprintf(stderr, "mme2: bad -X rate or tensor %s\n", t->name); return -1; }
 				uint8_t *rec; size_t rb;
 				const double t0 = now();
-				const double err = mj_encode(f, rows, cols, code, mj_block_for(cols, 1024), embed ? 16 : mj_block_for(mp, 1024), book, &rec, &rb, 1 + (uint32_t)n);
+				const float *hh = embed ? NULL : hess_find(t->name, cols);
+					const double err = mj_encode_h(f, rows, cols, code, mj_block_for(cols, 1024), embed ? 16 : mj_block_for(mp, 1024), book, &rec, &rb, 1 + (uint32_t)n, hh, damp);
 				free(f);
 				if (err < 0) { fprintf(stderr, "mme2: cannot trellis-code %s\n", t->name); return -1; }
-				fprintf(stderr, "mme2: %-56s %5d x %-5d %6.1f MB  SQNR %5.2f dB  %.0f s\n", t->name, rows, cols, rb / 1e6, -10 * log10(err > 0 ? err : 1e-12), now() - t0);
+				fprintf(stderr, "mme2: %-56s %5d x %-5d %6.1f MB  SQNR %5.2f dB  %.0f s%s\n", t->name, rows, cols, rb / 1e6, -10 * log10(err > 0 ? err : 1e-12), now() - t0, hh ? "  [feedback]" : "");
 				x->dtype = "MJ"; x->data = rec; x->bytes = rb; owned[n] = rec;
 				nq++; after += rb; n++;
 				continue;
@@ -280,6 +350,8 @@ static void usage(const char *p)
 		"  -Z a,b   quantize: Q2_0 only for tensors whose name contains a or b (the rest follow -3 / Q4_0)\n"
 		"  -F       quantize: plain GGML scales (faster, larger error)\n"
 		"  -X RATE  quantize: trellis coding (see mj_encode.h), RATE bits per weight 0.5 .. 2.5 in steps of 0.25; with -1, RATE 1..4 and one weight per state\n"
+		"  -H FILE  quantize with -X: calibration text (one sentence per line, needs -k); the text matrices are coded with error feedback\n"
+		"  -D X     damping of the calibration Hessian (default 0.1)\n"
 		"  -Q a,b   quantize with -X: tensors whose name contains a or b stay Q4_0 (an input that is already Q4_0 is copied)\n"
 		"  -V / -T  quantize: drop the vision tower / the text tower\n"
 		"  -K a,b   quantize: keep tensors whose name contains a or b unquantized (e.g. embed_tokens)\n"
@@ -292,9 +364,9 @@ int main(int argc, char **argv)
 {
 	int show = MME2_OUT_DIM, top = 10, force_text = 0, threads = 0, fast_q = 0, q3 = 0, q2 = 0, drop_text = 0, drop_vision = 0, c;
 	const char *keep_list = NULL, *tokpath = NULL, *q3_list = NULL, *q2_list = NULL, *q4_list = NULL;
-	double xrate = 0; int x_one = 0;
+	double xrate = 0, damp = 0.1; int x_one = 0; const char *calib = NULL;
 	opterr = 1;
-	while ((c = getopt(argc, argv, "m:k:s:n:N:C:j:K:W:Z:X:Q:1tvF32VT")) != -1) {
+	while ((c = getopt(argc, argv, "m:k:s:n:N:C:j:K:W:Z:X:Q:H:D:1tvF32VT")) != -1) {
 		switch (c) {
 		case 'm': g.model_dir = optarg; break;
 		case 'k': tokpath = optarg; break;
@@ -311,6 +383,8 @@ int main(int argc, char **argv)
 		case 'X': xrate = atof(optarg); break;
 		case 'Q': q4_list = optarg; break;
 		case '1': x_one = 1; break;
+		case 'H': calib = optarg; break;
+		case 'D': damp = atof(optarg); break;
 		case 'V': drop_vision = 1; break;
 		case 'T': drop_text = 1; break;
 		case 'K': keep_list = optarg; break;
@@ -328,7 +402,7 @@ int main(int argc, char **argv)
 	cats_set_threads(threads);
 	const char *cmd = argv[optind++];
 	if (!strcmp(cmd, "quantize") && optind < argc)
-		return quantize_model(g.model_dir, argv[optind], !fast_q, keep_list, q3, q3_list, drop_text, drop_vision, q2, q2_list, xrate, x_one, q4_list) ? 1 : 0;
+		return quantize_model(g.model_dir, argv[optind], !fast_q, keep_list, q3, q3_list, drop_text, drop_vision, q2, q2_list, xrate, x_one, q4_list, calib, damp) ? 1 : 0;
 	cache_load();
 	int rc = 0;
 	if (!strcmp(cmd, "vec") && optind < argc) {

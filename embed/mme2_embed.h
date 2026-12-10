@@ -189,8 +189,11 @@ static int mme2_mj_bind(const mme2_model *m, const cats_st_tensor *w, mj_mat *W)
 	mj_rec_bind(W, r, mp, n, 1 << r[1], 1 << r[2], m->book);
 	return 0;
 }
+// calibration hook (mme2 quantize -H): sees the input rows [n][in] of every matrix product
+static void (*mme2_mm_hook)(const cats_st_tensor *w, const float *x, size_t n);
 static inline int mme2_mm(float *c, const float *x, const mme2_model *m, const cats_st_tensor *w, size_t n)
 {
+	if (mme2_mm_hook) mme2_mm_hook(w, x, n);
 	if (w->dtype != CATS_ST_MJ) return cats_st_gemm_nt(c, x, &m->st, w, n, NULL);
 	mj_mat W;
 	if (mme2_mj_bind(m, w, &W)) return -1;
