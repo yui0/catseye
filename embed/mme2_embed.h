@@ -232,7 +232,7 @@ static void mme2_rms_rows(float *dst, const float *src, const float *w, size_t r
 // One pre-norm transformer block (shared by both towers): x += attn(norm(x)); x += mlp(norm(x)).
 // cs/sn: RoPE tables [t][64] in the adjacent-pair layout. causal: text; otherwise bidirectional.
 static int mme2_block(const mme2_model *m, const mme2_layer *l, float *x, size_t t, unsigned d, unsigned heads, unsigned ff,
-		      const float *cs, const float *sn, int causal)
+		      const float *cs, const float *sn, int causal, const size_t *seg, int nseg)
 {
 	const unsigned hd = MME2_HEAD_DIM;
 	float *h = (float*)malloc(t * d * sizeof(float)), *q = (float*)malloc(t * d * sizeof(float));
@@ -248,7 +248,11 @@ static int mme2_block(const mme2_model *m, const mme2_layer *l, float *x, size_t
 		cats_rope_pairs(q + i * d + hh * hd, cs + i * (hd / 2), sn + i * (hd / 2), hd / 2);
 		cats_rope_pairs(k + i * d + hh * hd, cs + i * (hd / 2), sn + i * (hd / 2), hd / 2);
 	}
-	if (cats_attention(a, q, k, v, t, heads, heads, hd, 1.0f / sqrtf((float)hd), 0, causal)) goto done;
+	if (!seg) { if (cats_attention(a, q, k, v, t, heads, heads, hd, 1.0f / sqrtf((float)hd), 0, causal)) goto done; }
+	else for (int sg = 0; sg < nseg; sg++) {						// several independent sequences packed in one batch: attention never crosses a boundary
+		const size_t b0 = seg[sg], n0 = seg[sg + 1] - seg[sg];
+		if (cats_attention(a + b0 * d, q + b0 * d, k + b0 * d, v + b0 * d, n0, heads, heads, hd, 1.0f / sqrtf((float)hd), 0, causal)) goto done;
+	}
 	if (mme2_mm(h, a, m, l->o, t)) goto done;			// h is free again: attention output projection
 	for (size_t i = 0; i < t * d; i++) x[i] += h[i];
 	mme2_rms_rows(h, x, l->post_ln, t, d);
@@ -284,13 +288,52 @@ static int mme2_embed_text_ids(const mme2_model *m, const int *ids, size_t t, fl
 	}
 	cats_rope_table_pairs(cs, sn, pos, t, hd, MME2_TEXT_THETA);
 	for (int li = 0; li < m->ntext; li++)
-		if (mme2_block(m, &m->text[li], x, t, D, MME2_TEXT_HEADS, MME2_TEXT_FF, cs, sn, 1)) goto done;
+		if (mme2_block(m, &m->text[li], x, t, D, MME2_TEXT_HEADS, MME2_TEXT_FF, cs, sn, 1, NULL, 0)) goto done;
 	cats_rmsnorm_offset(h, x + (t - 1) * D, m->text_norm, 0.0f, D, MME2_EPS);	// only the </s> row is pooled
 	if (mme2_mm(out, h, m, m->text_proj, 1)) goto done;
 	cats_l2norm(out, MME2_OUT_DIM);
 	rc = 0;
 done:
 	free(x); free(pos); free(cs); free(sn); free(h);
+	return rc;
+}
+
+// Several texts in one forward pass: every weight matrix is decoded ONCE for the whole batch instead of once per text
+// (with trellis-coded weights the decode, not the arithmetic, is what costs).  Attention stays inside each text.
+// ids[i] points at lens[i] token ids ([<s>, ..., </s>]); out = n rows of MME2_OUT_DIM (unit vectors).
+// Returns 0, or -1 on error (then no row of out is valid).  The result of each text equals mme2_embed_text_ids.
+static int mme2_embed_text_batch(const mme2_model *m, const int *const *ids, const size_t *lens, int n, float *out)
+{
+	if (!m->has_text || n < 1) return -1;
+	size_t *seg = (size_t*)malloc((size_t)(n + 1) * sizeof(size_t)), t = 0;
+	if (!seg) return -1;
+	seg[0] = 0;
+	for (int i = 0; i < n; i++) {
+		size_t k = 0;
+		while (k < lens[i] && ids[i][k] != MME2_EOS) k++;
+		if (k == lens[i]) { free(seg); return -1; }					// every text must contain </s>
+		t += k + 1; seg[i + 1] = t;
+	}
+	const unsigned D = MME2_TEXT_DIM, hd = MME2_HEAD_DIM;
+	float *x = (float*)malloc(t * D * sizeof(float)), *pos = (float*)malloc(t * sizeof(float));
+	float *cs = (float*)malloc(t * (hd / 2) * sizeof(float)), *sn = (float*)malloc(t * (hd / 2) * sizeof(float));
+	float *h = (float*)malloc((size_t)n * D * sizeof(float));
+	int rc = -1;
+	if (!x || !pos || !cs || !sn || !h) goto done;
+	for (int i = 0; i < n; i++) for (size_t j = 0; j < seg[i + 1] - seg[i]; j++) {
+		int id = ids[i][j];
+		if (id < 0 || id >= m->embed_tokens->shape[0] || mme2_row(m, m->embed_tokens, id, x + (seg[i] + j) * D)) goto done;
+		pos[seg[i] + j] = (float)j;								// positions restart in every text
+	}
+	cats_rope_table_pairs(cs, sn, pos, t, hd, MME2_TEXT_THETA);
+	for (int li = 0; li < m->ntext; li++)
+		if (mme2_block(m, &m->text[li], x, t, D, MME2_TEXT_HEADS, MME2_TEXT_FF, cs, sn, 1, seg, n)) goto done;
+	for (int i = 0; i < n; i++) cats_rmsnorm_offset(h + (size_t)i * D, x + (seg[i + 1] - 1) * D, m->text_norm, 0.0f, D, MME2_EPS);
+	if (mme2_mm(out, h, m, m->text_proj, (size_t)n)) goto done;
+	for (int i = 0; i < n; i++) cats_l2norm(out + (size_t)i * MME2_OUT_DIM, MME2_OUT_DIM);
+	rc = 0;
+done:
+	free(seg); free(x); free(pos); free(cs); free(sn); free(h);
 	return rc;
 }
 
@@ -319,7 +362,7 @@ static int mme2_vision(const mme2_model *m, const float *pix, int gw, int gh, fl
 		}
 	}
 	for (int li = 0; li < m->nvis; li++)
-		if (mme2_block(m, &m->vis[li], x, P, D, MME2_VIS_HEADS, MME2_VIS_FF, cs, sn, 0)) goto done;
+		if (mme2_block(m, &m->vis[li], x, P, D, MME2_VIS_HEADS, MME2_VIS_FF, cs, sn, 0, NULL, 0)) goto done;
 	mme2_rms_rows(x, x, m->pre_mm_norm, P, D);
 	// 2x2 merge: row (i, j) = [channel][dy][dx] of the four patches, i.e. torch's F.unfold order
 	const int ow = gw / MME2_MERGE;

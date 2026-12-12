@@ -86,6 +86,25 @@ EMSCRIPTEN_KEEPALIVE int mme2w_embed_text(const char *text, float *out)
 	return rc;
 }
 
+// n texts separated by '\n' (a text must not contain a newline) in one pass: the weights are decoded once for all of them. out = n * 1024 floats.
+EMSCRIPTEN_KEEPALIVE int mme2w_embed_texts(const char *texts, int n, float *out)
+{
+	const mme2_model *m = text_model();
+	if (!m || !have_tok || n < 1) return -1;
+	int **ids = (int**)calloc((size_t)n, sizeof(int*)); size_t *lens = (size_t*)calloc((size_t)n, sizeof(size_t)); int rc = 0;
+	const char *p = texts;
+	for (int i = 0; i < n && !rc; i++) {
+		const char *nl = strchr(p, '\n'); size_t l = nl ? (size_t)(nl - p) : strlen(p);
+		char *one = (char*)malloc(l + 1); memcpy(one, p, l); one[l] = 0; p = nl ? nl + 1 : p + l;
+		ids[i] = (int*)malloc(4096 * sizeof(int)); int c = ids[i] ? mm2t_encode(&tok, one, ids[i], 4096) : -1; free(one);
+		if (c < 0) rc = -1; else lens[i] = (size_t)c;
+	}
+	if (!rc) rc = mme2_embed_text_batch(m, (const int *const*)ids, lens, n, out);
+	for (int i = 0; i < n; i++) free(ids[i]);
+	free(ids); free(lens);
+	return rc;
+}
+
 // rgba: w*h*4 bytes straight from canvas.getImageData(). size = longer side after resizing (224 is quick, 448 the default of the model).
 EMSCRIPTEN_KEEPALIVE int mme2w_embed_rgba(const uint8_t *rgba, int w, int h, int size, float *out)
 {
