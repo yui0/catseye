@@ -1,0 +1,5 @@
+# 180s
+#./ace-music generate --duration 4 -- '1990s japanese anime song' song.wav
+./ace-music generate --duration 180 --exact-duration -- '1990s japanese anime song' song.wav
+./ace-music generate --duration 180 --exact-duration -- '1990s japanese anime song with female vocal' song.wav
+./ace-music generate --duration 180 --exact-duration -- '女性アイドルの元気で可愛い楽曲' song.wav

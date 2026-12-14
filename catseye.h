@@ -3143,6 +3143,66 @@ static void cats_gemm_body(void *vp, long lo, long hi)
 		}
 	}
 }
+// ---- Packed GEMM (x86 AVX / AVX2+FMA): C[n][out] = X[n][in] * W[out][in]^T + bias.
+// A 16-output panel of W is repacked k-major for one K block (L1 resident), then 4 tokens x 16 outputs are accumulated
+// with broadcast x values, so every loaded W vector feeds 4 multiply-adds. Each work item is one (token block, panel).
+#if CATS_SIMD_X86
+#define CATS_PK_KC 256
+#define CATS_PK_TB 128
+#define CATS_DEF_PKTILE(NAME,ATTR,MAC) \
+ATTR static void NAME(const float*const*xp,const float*wp,size_t kc,float*acc){ \
+	const float*x0=xp[0],*x1=xp[1],*x2=xp[2],*x3=xp[3]; \
+	__m256 c00=_mm256_load_ps(acc),c01=_mm256_load_ps(acc+8),c10=_mm256_load_ps(acc+16),c11=_mm256_load_ps(acc+24); \
+	__m256 c20=_mm256_load_ps(acc+32),c21=_mm256_load_ps(acc+40),c30=_mm256_load_ps(acc+48),c31=_mm256_load_ps(acc+56); \
+	for(size_t k=0;k<kc;k++,wp+=16){ \
+		__m256 b0=_mm256_load_ps(wp),b1=_mm256_load_ps(wp+8),a; \
+		a=_mm256_broadcast_ss(x0+k);c00=MAC(a,b0,c00);c01=MAC(a,b1,c01); \
+		a=_mm256_broadcast_ss(x1+k);c10=MAC(a,b0,c10);c11=MAC(a,b1,c11); \
+		a=_mm256_broadcast_ss(x2+k);c20=MAC(a,b0,c20);c21=MAC(a,b1,c21); \
+		a=_mm256_broadcast_ss(x3+k);c30=MAC(a,b0,c30);c31=MAC(a,b1,c31); \
+	} \
+	_mm256_store_ps(acc,c00);_mm256_store_ps(acc+8,c01);_mm256_store_ps(acc+16,c10);_mm256_store_ps(acc+24,c11); \
+	_mm256_store_ps(acc+32,c20);_mm256_store_ps(acc+40,c21);_mm256_store_ps(acc+48,c30);_mm256_store_ps(acc+56,c31); \
+}
+CATS_DEF_PKTILE(cats_pktile_avx,CATS_AVX_FN,CATS_MAC_AVX)
+CATS_DEF_PKTILE(cats_pktile_avx2,CATS_AVX2_FN,CATS_MAC_FMA)
+typedef void (*cats_pktile_fn)(const float*const*,const float*,size_t,float*);
+typedef struct { float *c; const float *x, *w, *bias; size_t n, in, out; long np; cats_pktile_fn tile; } cats_pk_ctx;
+static void cats_pk_body(void *vp, long lo, long hi)
+{
+	const cats_pk_ctx *g = (const cats_pk_ctx*)vp;
+	const size_t n=g->n,in=g->in,out=g->out;
+	float wp[CATS_PK_KC*16] __attribute__((aligned(32)));
+	float tile[64] __attribute__((aligned(32)));
+	for (long idx=lo; idx<hi; idx++) {
+		size_t t0=(size_t)(idx/g->np)*CATS_PK_TB,t1=t0+CATS_PK_TB;
+		if (t1>n) t1=n;
+		size_t o0=(size_t)(idx%g->np)*16,no=out-o0<16?out-o0:16;
+		for (size_t k0=0; k0<in; k0+=CATS_PK_KC) {
+			size_t klen=in-k0<CATS_PK_KC?in-k0:CATS_PK_KC;
+			for (size_t j=0; j<16; j++) {
+				if (j<no) { const float *src=g->w+(o0+j)*in+k0; for (size_t k=0; k<klen; k++) wp[k*16+j]=src[k]; }
+				else for (size_t k=0; k<klen; k++) wp[k*16+j]=0;
+			}
+			for (size_t t=t0; t<t1; t+=4) {
+				size_t nt=t1-t<4?t1-t:4;
+				const float *xp[4];
+				for (size_t r=0; r<4; r++) xp[r]=g->x+(t+(r<nt?r:0))*in+k0;
+				if (k0==0) {
+					for (size_t r=0; r<4; r++) for (size_t j=0; j<16; j++)
+						tile[r*16+j]=g->bias&&j<no?g->bias[o0+j]:0.0f;
+				} else {
+					for (size_t r=0; r<4; r++) for (size_t j=0; j<16; j++)
+						tile[r*16+j]=r<nt&&j<no?g->c[(t+r)*out+o0+j]:0.0f;
+				}
+				g->tile(xp,wp,klen,tile);
+				for (size_t r=0; r<nt; r++) for (size_t j=0; j<no; j++) g->c[(t+r)*out+o0+j]=tile[r*16+j];
+			}
+		}
+	}
+}
+#endif
+
 static inline void cats_gemm_nt_cpu(float*c,const float*x,const float*w,size_t n,
                                       size_t in,size_t out,const float*bias)
 {
@@ -3161,6 +3221,16 @@ static inline void cats_gemm_nt_cpu(float*c,const float*x,const float*w,size_t n
 		} else if (level==1) {
 			tile=cats_tile_avx;
 		}
+	}
+#endif
+#if CATS_SIMD_X86
+	// Large products: repack W per 16-output panel and use the broadcast kernel (about 1.3x the dot-product tiles)
+	if (cats_cpu_simd_level()>=1&&n>=16&&out>=16&&in>=64&&!getenv("CATS_NO_PACKED_GEMM")) {
+		cats_pk_ctx p = { c, x, w, bias, n, in, out, (long)((out+15)/16),
+		                  cats_cpu_simd_level()>=2?cats_pktile_avx2:cats_pktile_avx };
+		long items=(long)((n+CATS_PK_TB-1)/CATS_PK_TB)*p.np;
+		if ((double)n*(double)in*(double)out>1.0e6) cats_pfor(items,1,cats_pk_body,&p); else cats_pk_body(&p,0,items);
+		return;
 	}
 #endif
 	cats_gemm_ctx g = { c, x, w, bias, n, in, out, 0, tile };
@@ -3233,6 +3303,194 @@ static inline void cats_rmsnorm(float*dst,const float*src,const float*weight,uns
 	for (unsigned i=0; i<d; i++) {
 		dst[i]=src[i]*scale*weight[i];
 	}
+}
+
+// Gather NHWC image patches for W[out][kernel_y][kernel_x][in] GEMM.
+// For a transposed convolution, stride inserts zeros in the source grid.
+static inline void cats_im2row_hwc(float *rows, const float *image, size_t height,
+	size_t width, size_t channels, size_t output_width, size_t first, size_t count,
+	int kernel_h, int kernel_w, int pad_h, int pad_w, int stride_h, int stride_w,
+	int transposed)
+{
+	for (size_t p = first; p < first + count; ++p) {
+		long ty = (long)(p / output_width);
+		long tx = (long)(p % output_width);
+		for (int ky = 0; ky < kernel_h; ++ky) {
+			long y = transposed ? ty + pad_h - ky : ty * stride_h - pad_h + ky;
+			for (int kx = 0; kx < kernel_w; ++kx) {
+				long x = transposed ? tx + pad_w - kx : tx * stride_w - pad_w + kx;
+				if (transposed && (y % stride_h || x % stride_w)) {
+					memset(rows, 0, channels * sizeof(float));
+				} else {
+					long iy = transposed ? y / stride_h : y;
+					long ix = transposed ? x / stride_w : x;
+					if (iy >= 0 && ix >= 0 && (size_t)iy < height && (size_t)ix < width)
+						memcpy(rows, image + ((size_t)iy * width + (size_t)ix) * channels,
+							channels * sizeof(float));
+					else
+						memset(rows, 0, channels * sizeof(float));
+				}
+				rows += channels;
+			}
+		}
+	}
+}
+
+// Gather only the nonzero taps of a single transposed-convolution phase.
+// Rows and columns advance on the unscaled destination grid.
+static inline void cats_im2row_transposed_phase(float *rows, const float *image, int height,
+	int width, int channels, size_t first, size_t count, int taps_h, int taps_w,
+	int offset_y, int offset_x)
+{
+	for (size_t p = first; p < first+count; ++p) {
+		int y = (int)(p/width)+offset_y, x = (int)(p%width)+offset_x;
+		for (int ky = 0; ky < taps_h; ++ky) {
+			int iy = y-ky;
+			for (int kx = 0; kx < taps_w; ++kx) {
+				int ix = x-kx;
+				if (iy >= 0 && iy < height && ix >= 0 && ix < width)
+					memcpy(rows, image+((size_t)iy*width+ix)*channels, (size_t)channels*sizeof(float));
+				else memset(rows, 0, (size_t)channels*sizeof(float));
+				rows += channels;
+			}
+		}
+	}
+}
+
+// Centered inverse STFT, using a periodic Hann window, for one channel.
+// The spectrum is interleaved [frame][bin][real, imag]. A missing Nyquist bin is zero.
+static inline int cats_istft_hann(float *out, size_t samples, size_t out_stride,
+	const float *spectrum, size_t frames, size_t bins, size_t fft, size_t hop)
+{
+	if (fft < 2 || (fft & (fft - 1)) || fft > SIZE_MAX / (4 * sizeof(float)) ||
+	    !hop || hop > fft / 2 || !frames || (bins != fft / 2 && bins != fft / 2 + 1) ||
+	    frames > SIZE_MAX / (2 * bins) || frames - 1 > (SIZE_MAX - fft) / hop ||
+	    !out_stride || samples > SIZE_MAX / out_stride)
+		return -1;
+	float *work = cats_malloc(4 * fft * sizeof(float));
+	float *norm = cats_calloc(samples, sizeof(float));
+	if (!work || !norm) {
+		cats_free(work);
+		cats_free(norm);
+		return -1;
+	}
+	float *re = work, *im = re + fft, *window = im + fft, *twiddle = window + fft;
+	for (size_t j = 0; j < fft / 2; ++j) {
+		double angle = 2 * M_PI * (double)j / (double)fft;
+		twiddle[2 * j] = (float)cos(angle);
+		twiddle[2 * j + 1] = (float)sin(angle);
+		window[j] = 0.5f - 0.5f * twiddle[2 * j];
+		window[j + fft / 2] = 0.5f + 0.5f * twiddle[2 * j];
+	}
+	for (size_t j = 0; j < samples; ++j) out[j * out_stride] = 0;
+	for (size_t frame = 0; frame < frames; ++frame) {
+		const float *spec = spectrum + frame * bins * 2;
+		for (size_t j = 0, r = 0; j < fft; ++j) {
+			size_t k = j <= fft / 2 ? j : fft - j;
+			re[r] = k < bins ? spec[2 * k] : 0;
+			im[r] = (k && k != fft / 2) ? spec[2 * k + 1] * (j == k ? 1 : -1) : 0;
+			if (j + 1 < fft) {
+				size_t bit = fft / 2;
+				while (r & bit) { r ^= bit; bit /= 2; }
+				r ^= bit;
+			}
+		}
+		for (size_t n = 2; n <= fft; n *= 2) {
+			for (size_t start = 0; start < fft; start += n) {
+				for (size_t j = 0; j < n / 2; ++j) {
+					size_t a = start + j, b = a + n / 2, k = 2 * j * (fft / n);
+					float vr = re[b] * twiddle[k] - im[b] * twiddle[k + 1];
+					float vi = im[b] * twiddle[k] + re[b] * twiddle[k + 1];
+					re[b] = re[a] - vr;
+					im[b] = im[a] - vi;
+					re[a] += vr;
+					im[a] += vi;
+				}
+			}
+		}
+		size_t start = frame * hop;
+		for (size_t j = 0; j < fft; ++j) {
+			size_t position = start + j;
+			if (position < fft / 2) continue;
+			size_t sample = position - fft / 2;
+			if (sample >= samples) break;
+			out[sample * out_stride] += re[j] * window[j] / (float)fft;
+			norm[sample] += window[j] * window[j];
+		}
+	}
+	for (size_t j = 0; j < samples; ++j)
+		if (norm[j] > 0) out[j * out_stride] /= norm[j];
+	cats_free(norm);
+	cats_free(work);
+	return 0;
+}
+
+// Parse the header of a C-order little-endian float32 NumPy matrix.
+// On success, the stream is positioned at the first element.
+static inline int cats_npy_f32_matrix_header(FILE *file, size_t *height, size_t *width)
+{
+	unsigned char prefix[12];
+	if (fread(prefix, 1, 8, file) != 8 || memcmp(prefix, "\x93NUMPY", 6) != 0)
+		return -1;
+	int version = prefix[6];
+	if (version < 1 || version > 3 || prefix[7] != 0) return -1;
+	size_t length_bytes = version == 1 ? 2 : 4;
+	if (fread(prefix + 8, 1, length_bytes, file) != length_bytes) return -1;
+	size_t length = 0;
+	for (size_t i = 0; i < length_bytes; ++i)
+		length |= (size_t)prefix[8 + i] << (8 * i);
+	if (!length || length > 65536) return -1;
+	char *header = cats_malloc(length + 1);
+	if (!header) return -1;
+	int rc = -1;
+	if (fread(header, 1, length, file) != length) goto done;
+	header[length] = '\0';
+
+	// NumPy serializes the header as a Python dictionary with these quoted keys.
+	for (size_t i = 0; i < length; ++i) if (header[i] == '"') header[i] = '\'';
+	char *descr = strstr(header, "'descr'");
+	char *order = strstr(header, "'fortran_order'");
+	char *shape = strstr(header, "'shape'");
+	if (!descr || !order || !shape) goto done;
+	descr += 7;
+	order += 15;
+	shape += 7;
+	descr += strspn(descr, " \t");
+	order += strspn(order, " \t");
+	shape += strspn(shape, " \t");
+	if (*descr++ != ':' || *order++ != ':' || *shape++ != ':') goto done;
+	descr += strspn(descr, " \t");
+	order += strspn(order, " \t");
+	shape += strspn(shape, " \t");
+	if (strncmp(descr, "'<f4'", 5) || strncmp(order, "False", 5) || *shape++ != '(')
+		goto done;
+
+	size_t dims[2];
+	for (int i = 0; i < 2; ++i) {
+		shape += strspn(shape, " \t");
+		if (*shape < '0' || *shape > '9') goto done;
+		size_t n = 0;
+		for (; *shape >= '0' && *shape <= '9'; ++shape) {
+			unsigned digit = (unsigned)(*shape - '0');
+			if (n > (SIZE_MAX - digit) / 10) goto done;
+			n = n * 10 + digit;
+		}
+		dims[i] = n;
+		shape += strspn(shape, " \t");
+		if (i == 0 && *shape++ != ',') goto done;
+	}
+	if (*shape == ',') {
+		++shape;
+		shape += strspn(shape, " \t");
+	}
+	if (*shape != ')' || !dims[0] || !dims[1]) goto done;
+	*height = dims[0];
+	*width = dims[1];
+	rc = 0;
+
+done:
+	cats_free(header);
+	return rc;
 }
 
 // tanh approximation of GELU (gelu_pytorch_tanh)
@@ -3649,6 +3907,88 @@ static inline void cats_q8_0_quantize(int8_t *out, const float *x, int n)
 #endif
 	cats_q8_0_quantize_scalar(out, x, n);
 }
+
+#if CATS_SIMD_X86
+CATS_AVX_FN static void cats_affine_q4_bf16_row_avx(float *out, const uint8_t *packed,
+	const uint8_t *scales, const uint8_t *biases, size_t cols)
+{
+	const __m128i mask = _mm_set1_epi8(15);
+	for (size_t g = 0; g < cols/64; ++g) {
+		__m256 scale = _mm256_set1_ps(cats_bf16_to_float((uint16_t)(scales[2*g] | scales[2*g+1]<<8)));
+		__m256 bias = _mm256_set1_ps(cats_bf16_to_float((uint16_t)(biases[2*g] | biases[2*g+1]<<8)));
+		for (size_t j = 0; j < 32; j += 8) {
+			__m128i q = _mm_loadl_epi64((const __m128i *)(packed+32*g+j));
+			__m128i bytes = _mm_unpacklo_epi8(_mm_and_si128(q, mask),
+				_mm_and_si128(_mm_srli_epi16(q, 4), mask));
+			for (size_t k = 0; k < 16; k += 8) {
+				__m128 low = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(bytes));
+				__m128 high = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_srli_si128(bytes, 4)));
+				__m256 values = _mm256_insertf128_ps(_mm256_castps128_ps256(low), high, 1);
+				_mm256_storeu_ps(out+64*g+2*j+k, _mm256_add_ps(_mm256_mul_ps(values, scale), bias));
+				bytes = _mm_srli_si128(bytes, 8);
+			}
+		}
+	}
+}
+#endif
+
+// One output row of an unsigned, little-endian affine 4-bit matrix.
+// Each group of 64 columns has a BF16 scale and a BF16 additive bias.
+static inline void cats_affine_q4_bf16_row(float *out, const uint8_t *packed,
+	const uint8_t *scales, const uint8_t *biases, size_t cols)
+{
+#if CATS_SIMD_X86
+	if (cats_cpu_simd_level() >= 1) {
+		cats_affine_q4_bf16_row_avx(out, packed, scales, biases, cols);
+		return;
+	}
+#endif
+	for (size_t g = 0; g < cols / 64; ++g) {
+		float s = cats_bf16_to_float((uint16_t)(scales[2*g] | scales[2*g+1] << 8));
+		float b = cats_bf16_to_float((uint16_t)(biases[2*g] | biases[2*g+1] << 8));
+		for (size_t j = 0; j < 32; ++j) {
+			unsigned q = packed[32*g+j];
+			out[64*g+2*j] = s * (q & 15) + b;
+			out[64*g+2*j+1] = s * (q >> 4) + b;
+		}
+	}
+}
+
+#if CATS_SIMD_X86
+// Score a packed affine row directly against one activation vector. Keep
+// unpacked values in registers instead of materializing a temporary row.
+CATS_AVX_FN static float cats_affine_q4_bf16_dot_avx(const float *x, const uint8_t *packed,
+	const uint8_t *scales, const uint8_t *biases, size_t cols)
+{
+	const __m128i mask = _mm_set1_epi8(15);
+	__m256 sum0 = _mm256_setzero_ps(), sum1 = sum0;
+	for (size_t g = 0; g < cols/64; ++g) {
+		__m256 scale = _mm256_set1_ps(cats_bf16_to_float((uint16_t)(scales[2*g] | scales[2*g+1]<<8)));
+		__m256 bias = _mm256_set1_ps(cats_bf16_to_float((uint16_t)(biases[2*g] | biases[2*g+1]<<8)));
+		for (size_t j = 0; j < 32; j += 8) {
+			__m128i q = _mm_loadl_epi64((const __m128i *)(packed+32*g+j));
+			__m128i bytes = _mm_unpacklo_epi8(_mm_and_si128(q, mask),
+				_mm_and_si128(_mm_srli_epi16(q, 4), mask));
+			__m128 lo = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(bytes));
+			__m128 hi = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_srli_si128(bytes, 4)));
+			__m256 values = _mm256_insertf128_ps(_mm256_castps128_ps256(lo), hi, 1);
+			__m256 w = _mm256_add_ps(_mm256_mul_ps(values, scale), bias);
+			sum0 = _mm256_add_ps(sum0, _mm256_mul_ps(w, _mm256_loadu_ps(x+64*g+2*j)));
+			bytes = _mm_srli_si128(bytes, 8);
+			lo = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(bytes));
+			hi = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_srli_si128(bytes, 4)));
+			values = _mm256_insertf128_ps(_mm256_castps128_ps256(lo), hi, 1);
+			w = _mm256_add_ps(_mm256_mul_ps(values, scale), bias);
+			sum1 = _mm256_add_ps(sum1, _mm256_mul_ps(w, _mm256_loadu_ps(x+64*g+2*j+8)));
+		}
+	}
+	float lanes[8];
+	_mm256_storeu_ps(lanes, _mm256_add_ps(sum0, sum1));
+	float total = 0;
+	for (int i = 0; i < 8; ++i) total += lanes[i];
+	return total;
+}
+#endif
 
 // ---- Q8_0 weights (GGUF block: 2-byte f16 scale + 32 int8 = 34 bytes per 32 values) x Q8_0 activations ----
 #define CATS_Q8_0W_BYTES	34
@@ -4706,6 +5046,7 @@ static inline void cats_gemm_nt_q2_0(float *c, const float *x, const uint8_t *w,
 #include <fcntl.h>
 #include <unistd.h>
 #endif
+#define CATS_ST_U32	8		// unsigned 32-bit storage (e.g. packed affine weights)
 #define CATS_ST_F32	0
 #define CATS_ST_F16	1
 #define CATS_ST_BF16	2
@@ -4783,7 +5124,7 @@ static inline int cats_st_parse(cats_st *s, const char *j, size_t n)
 				t->dtype = !strncmp(d, "F32", 3) ? CATS_ST_F32 : !strncmp(d, "BF16", 4) ? CATS_ST_BF16 :
 					   !strncmp(d, "F16", 3) ? CATS_ST_F16 : !strncmp(d, "Q4_0", 4) ? CATS_ST_Q4_0 :
 					   !strncmp(d, "Q8_0", 4) ? CATS_ST_Q8_0 : !strncmp(d, "Q3_0", 4) ? CATS_ST_Q3_0 : !strncmp(d, "Q2_0", 4) ? CATS_ST_Q2_0 :
-					   !strncmp(d, "MJ", 2) ? CATS_ST_MJ : -1;
+					   !strncmp(d, "MJ", 2) ? CATS_ST_MJ : !strncmp(d, "U32", 3) ? CATS_ST_U32 : -1;
 			} else if (!strncmp(j + p, "\"shape\"", 7)) {
 				const char *d = (const char*)memchr(j + p + 7, '[', i - (p + 7));
 				if (!d) return -1;
@@ -4858,7 +5199,7 @@ static inline int64_t cats_st_numel(const cats_st_tensor *t)
 // Bytes a tensor of this dtype and element count occupies
 static inline uint64_t cats_st_bytes(int dtype, int64_t n)
 {
-	return dtype == CATS_ST_F32 ? (uint64_t)n * 4 : dtype == CATS_ST_Q4_0 ? cats_q4_0_row_bytes((size_t)n) :
+	return (dtype == CATS_ST_F32 || dtype == CATS_ST_U32) ? (uint64_t)n * 4 : dtype == CATS_ST_Q4_0 ? cats_q4_0_row_bytes((size_t)n) :
 	       dtype == CATS_ST_Q3_0 ? cats_q3_0_row_bytes((size_t)n) : dtype == CATS_ST_Q2_0 ? cats_q2_0_row_bytes((size_t)n) :
 	       dtype == CATS_ST_Q8_0 ? cats_q8_0w_row_bytes((size_t)n) : (uint64_t)n * 2;
 }
@@ -4880,7 +5221,7 @@ static inline int cats_st_read_f32(const cats_st *s, const cats_st_tensor *t, fl
 {
 	int64_t n = cats_st_numel(t);
 	const uint8_t *p = s->data + t->begin;
-	if (t->dtype < 0 || cats_st_bytes(t->dtype, n) != t->end - t->begin) return -1;
+	if (t->dtype < 0 || t->dtype == CATS_ST_U32 || cats_st_bytes(t->dtype, n) != t->end - t->begin) return -1;
 	if (t->dtype == CATS_ST_Q4_0 || t->dtype == CATS_ST_Q8_0 || t->dtype == CATS_ST_Q3_0 || t->dtype == CATS_ST_Q2_0) {
 		if (t->ndim != 2 || t->shape[1] % CATS_Q4_0_BLOCK) return -1;
 		const int q8 = t->dtype == CATS_ST_Q8_0, q3 = t->dtype == CATS_ST_Q3_0, q2 = t->dtype == CATS_ST_Q2_0;
@@ -4903,7 +5244,7 @@ static inline int cats_st_read_f32(const cats_st *s, const cats_st_tensor *t, fl
 // One row of a 2-D tensor (e.g. an embedding table) without widening the rest.
 static inline int cats_st_read_row_f32(const cats_st *s, const cats_st_tensor *t, int64_t row, float *dst)
 {
-	if (t->ndim != 2 || row < 0 || row >= t->shape[0] || t->dtype < 0) return -1;
+	if (t->ndim != 2 || row < 0 || row >= t->shape[0] || t->dtype < 0 || t->dtype == CATS_ST_U32) return -1;
 	int64_t w = t->shape[1];
 	if (t->dtype == CATS_ST_Q4_0 || t->dtype == CATS_ST_Q8_0 || t->dtype == CATS_ST_Q3_0 || t->dtype == CATS_ST_Q2_0) {
 		if (w % CATS_Q4_0_BLOCK) return -1;
@@ -4928,7 +5269,7 @@ static inline int cats_st_read_row_f32(const cats_st *s, const cats_st_tensor *t
 // thread-safe). Returns 0, or -1 for an unsupported tensor.
 static inline int cats_st_gemm_nt(float *c, const float *x, const cats_st *s, const cats_st_tensor *t, size_t n, const float *bias)
 {
-	if (!t || t->ndim != 2 || t->dtype < 0) return -1;
+	if (!t || t->ndim != 2 || t->dtype < 0 || t->dtype == CATS_ST_U32) return -1;
 	const size_t out = (size_t)t->shape[0], in = (size_t)t->shape[1];
 	const uint8_t *w = cats_st_raw(s, t);
 	if (t->dtype == CATS_ST_Q4_0) { if (in % CATS_Q4_0_BLOCK) return -1; cats_gemm_nt_q4_0(c, x, w, n, in, out, bias); return 0; }
@@ -5164,6 +5505,72 @@ static inline void cats_rmsnorm_offset(float *dst, const float *src, const float
 	float scale = 1.0f / sqrtf((float)(sum / d) + eps);
 	for (unsigned i = 0; i < d; i++) dst[i] = src[i] * scale * (offset + weight[i]);
 }
+// In-place causal depthwise convolution. The history contains the previous
+// taps-1 input values per channel, in chronological order.
+static inline void cats_depthwise_causal_silu(float *rows, float *history,
+	const float *filter, size_t frames, size_t channels, unsigned taps)
+{
+	#pragma omp parallel for schedule(static) if(frames > 1)
+	for (size_t c = 0; c < channels; ++c) {
+		const float *w = filter + c*taps;
+		float *delay = history + c*(taps-1);
+		for (size_t t = 0; t < frames; ++t) {
+			float *x = rows + t*channels + c;
+			float value = *x * w[taps-1];
+			for (unsigned j = 0; j + 1 < taps; ++j) value += w[j]*delay[j];
+			for (unsigned j = 1; j + 1 < taps; ++j) delay[j-1] = delay[j];
+			if (taps > 1) delay[taps-2] = *x;
+			*x = cats_silu(value);
+		}
+	}
+}
+
+// Q, K and V are contiguous [frame][3][head][dim] after the causal filter.
+// The caller supplies one persistent [head][value][key] state per layer visit.
+static inline void cats_gated_delta_scan(float *out, float *state, const float *qkv,
+	const float *a, const float *b, const float *z, const float *log_a, const float *dt,
+	const float *norm, size_t frames, unsigned heads, unsigned dim)
+{
+	const size_t span = (size_t)heads*dim;
+	#pragma omp parallel for schedule(static)
+	for (unsigned h = 0; h < heads; ++h) {
+		float *matrix = state + (size_t)h*dim*dim;
+		float q[dim], k[dim];
+		const float rate = -expf(log_a[h]);
+		for (size_t t = 0; t < frames; ++t) {
+			const float *row = qkv + t*3*span + h*dim;
+			const float *v = row + 2*span;
+			float *o = out + t*span + h*dim;
+			float qscale = 1.0f/sqrtf((cats_dot_f32(row, row, dim) + 1e-6f)*dim);
+			float kscale = 1.0f/sqrtf(cats_dot_f32(row+span, row+span, dim) + 1e-6f);
+			for (unsigned i = 0; i < dim; ++i) {
+				q[i] = row[i]*qscale;
+				k[i] = row[span+i]*kscale;
+			}
+			float decay = expf(rate * cats_softplus(a[t*heads+h] + dt[h]));
+			float beta = 1.0f / (1.0f + expf(-b[t*heads+h]));
+			for (unsigned j = 0; j < dim; ++j) {
+				float *memory = matrix + (size_t)j*dim, estimate = 0, value = 0;
+				#if defined(_OPENMP)
+				#pragma omp simd reduction(+:estimate)
+				#endif
+				for (unsigned i = 0; i < dim; ++i) estimate += memory[i]*k[i];
+				float correction = (v[j]-estimate*decay)*beta;
+				#if defined(_OPENMP)
+				#pragma omp simd reduction(+:value)
+				#endif
+				for (unsigned i = 0; i < dim; ++i) {
+					memory[i] = memory[i]*decay + k[i]*correction;
+					value += memory[i]*q[i];
+				}
+				o[j] = value;
+			}
+			cats_rmsnorm_offset(o, o, norm, 0, dim, 1e-6f);
+			for (unsigned i = 0; i < dim; ++i) o[i] *= cats_silu(z[t*span+h*dim+i]);
+		}
+	}
+}
+
 // Inverse frequencies of RoPE with YaRN scaling (inv[dim/2]); returns the attention concentration that
 // multiplies both cos and sin (0.1 ln(factor) + 1). factor <= 1 gives plain RoPE and a return value of 1.
 //   orig_len: pretraining context length, beta_fast / beta_slow: rotation counts bounding the blend ramp.

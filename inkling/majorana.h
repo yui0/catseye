@@ -255,6 +255,21 @@ static inline float mj_e4m3(uint8_t v)
 	return v & 0x80 ? -x : x;
 }
 static const float mj_fp4_lut[8] = { 0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f };
+// FP4 row lookup uses the same codes and scales as the batched matmul.
+static inline void mj_fp4_row(const mj_mat *W, size_t row, float *out)
+{
+	const size_t n = (size_t)W->n;
+	const uint8_t *codes = W->tr + row*(n/2);
+	const uint8_t *scales = W->tr + (size_t)W->m*(n/2) + row*(n/16);
+	for (size_t b = 0; b < n/16; ++b) {
+		float scale = mj_e4m3(scales[b])*W->ws;
+		for (size_t j = 0; j < 8; ++j) {
+			unsigned packed = codes[b*8+j], lo = packed & 15, hi = packed >> 4;
+			out[b*16+2*j] = (lo & 8 ? -mj_fp4_lut[lo & 7] : mj_fp4_lut[lo & 7])*scale;
+			out[b*16+2*j+1] = (hi & 8 ? -mj_fp4_lut[hi & 7] : mj_fp4_lut[hi & 7])*scale;
+		}
+	}
+}
 typedef struct { const mj_mat *W; const float *x; float *y; int nt; } mj_fp4_ctx;
 static void mj_fp4_rows(void *vp, long lo, long hi)
 {
@@ -338,8 +353,87 @@ static inline void mj_rec_bind(mj_mat *W, const uint8_t *r, int m, int n, int ri
 	W->su = W->gamma + MJ_PAD(2 * (size_t)(rb + cb), 8);
 	W->sv = W->su + MJ_PAD((size_t)(n + 7) / 8, 8);
 	W->tr = W->sv + MJ_PAD((size_t)(m + 7) / 8, 8);
-	W->tab = mj_is_v1(code) ? bk->v1[0][code - MJ_V1] : bk->t256;
+	if (bk) W->tab = mj_is_v1(code) ? bk->v1[0][code - MJ_V1] : bk->t256;
 }
+// Bind an independently stored FP4 matrix after checking its record bounds.
+static inline int mj_fp4_bind(mj_mat *W, const uint8_t *record, size_t size, int rows, int cols)
+{
+	if (rows < 1 || cols < 16 || cols % 16 || size != mj_rec_bytes(MJ_FP4, rows, cols) ||
+	    record[0] != MJ_FP4) return -1;
+	mj_rec_bind(W, record, rows, cols, 0, 0, NULL);
+	return W->ws > 0 && isfinite(W->ws) ? 0 : -1;
+}
+
+// Fixed Gaussian codebook for dense matrices converted with the v4_200 trellis.
+#define MJ_DENSE_V4_CODE (MJ_V4 + 6)
+static const float mj_dense_v4_table[256] = {
+	-2.88563491f, -2.52050222f, -2.33523304f, -2.20657522f, -2.10655409f, -2.02401362f, -1.95332371f, -1.89122924f,
+	-1.83567154f, -1.78526249f, -1.73901997f, -1.69622251f, -1.65632387f, -1.61890014f, -1.58361548f, -1.55019904f,
+	-1.51842914f, -1.48812190f, -1.45912303f, -1.43130176f, -1.40454625f, -1.37876004f, -1.35385936f, -1.32977095f,
+	-1.30643035f, -1.28378055f, -1.26177086f, -1.24035599f, -1.21949532f, -1.19915225f, -1.17929369f, -1.15988962f,
+	-1.14091271f, -1.12233801f, -1.10414268f, -1.08630574f, -1.06880788f, -1.05163128f, -1.03475948f, -1.01817721f,
+	-1.00187028f, -0.98582550f, -0.97003058f, -0.95447403f, -0.93914510f, -0.92403374f, -0.90913049f, -0.89442648f,
+	-0.87991335f, -0.86558324f, -0.85142871f, -0.83744274f, -0.82361870f, -0.80995028f, -0.79643154f, -0.78305681f,
+	-0.76982072f, -0.75671813f, -0.74374419f, -0.73089425f, -0.71816387f, -0.70554884f, -0.69304510f, -0.68064879f,
+	-0.66835620f, -0.65616378f, -0.64406814f, -0.63206600f, -0.62015423f, -0.60832982f, -0.59658985f, -0.58493154f,
+	-0.57335220f, -0.56184923f, -0.55042012f, -0.53906247f, -0.52777394f, -0.51655226f, -0.50539526f, -0.49430081f,
+	-0.48326688f, -0.47229148f, -0.46137268f, -0.45050861f, -0.43969745f, -0.42893744f, -0.41822687f, -0.40756407f,
+	-0.39694740f, -0.38637529f, -0.37584619f, -0.36535859f, -0.35491102f, -0.34450206f, -0.33413028f, -0.32379433f,
+	-0.31349285f, -0.30322454f, -0.29298810f, -0.28278227f, -0.27260580f, -0.26245750f, -0.25233615f, -0.24224058f,
+	-0.23216965f, -0.22212221f, -0.21209714f, -0.20209335f, -0.19210973f, -0.18214524f, -0.17219879f, -0.16226935f,
+	-0.15235588f, -0.14245737f, -0.13257279f, -0.12270115f, -0.11284146f, -0.10299272f, -0.09315396f, -0.08332421f,
+	-0.07350251f, -0.06368789f, -0.05387940f, -0.04407609f, -0.03427702f, -0.02448124f, -0.01468780f, -0.00489578f,
+	0.00489578f, 0.01468780f, 0.02448124f, 0.03427702f, 0.04407609f, 0.05387940f, 0.06368789f, 0.07350251f,
+	0.08332421f, 0.09315396f, 0.10299272f, 0.11284146f, 0.12270115f, 0.13257279f, 0.14245737f, 0.15235588f,
+	0.16226935f, 0.17219879f, 0.18214524f, 0.19210973f, 0.20209335f, 0.21209714f, 0.22212221f, 0.23216965f,
+	0.24224058f, 0.25233615f, 0.26245750f, 0.27260580f, 0.28278227f, 0.29298810f, 0.30322454f, 0.31349285f,
+	0.32379433f, 0.33413028f, 0.34450206f, 0.35491102f, 0.36535859f, 0.37584619f, 0.38637529f, 0.39694740f,
+	0.40756407f, 0.41822687f, 0.42893744f, 0.43969745f, 0.45050861f, 0.46137268f, 0.47229148f, 0.48326688f,
+	0.49430081f, 0.50539526f, 0.51655226f, 0.52777394f, 0.53906247f, 0.55042012f, 0.56184923f, 0.57335220f,
+	0.58493154f, 0.59658985f, 0.60832982f, 0.62015423f, 0.63206600f, 0.64406814f, 0.65616378f, 0.66835620f,
+	0.68064879f, 0.69304510f, 0.70554884f, 0.71816387f, 0.73089425f, 0.74374419f, 0.75671813f, 0.76982072f,
+	0.78305681f, 0.79643154f, 0.80995028f, 0.82361870f, 0.83744274f, 0.85142871f, 0.86558324f, 0.87991335f,
+	0.89442648f, 0.90913049f, 0.92403374f, 0.93914510f, 0.95447403f, 0.97003058f, 0.98582550f, 1.00187028f,
+	1.01817721f, 1.03475948f, 1.05163128f, 1.06880788f, 1.08630574f, 1.10414268f, 1.12233801f, 1.14091271f,
+	1.15988962f, 1.17929369f, 1.19915225f, 1.21949532f, 1.24035599f, 1.26177086f, 1.28378055f, 1.30643035f,
+	1.32977095f, 1.35385936f, 1.37876004f, 1.40454625f, 1.43130176f, 1.45912303f, 1.48812190f, 1.51842914f,
+	1.55019904f, 1.58361548f, 1.61890014f, 1.65632387f, 1.69622251f, 1.73901997f, 1.78526249f, 1.83567154f,
+	1.89122924f, 1.95332371f, 2.02401362f, 2.10655409f, 2.20657522f, 2.33523304f, 2.52050222f, 2.88563491f,
+};
+
+static inline int mj_dense_v4_bind(mj_mat *W, const uint8_t *record, size_t size, int rows, int cols)
+{
+	if (rows < 16 || cols < 16 || rows % 16 || cols % 16 ||
+	    size != mj_rec_bytes(MJ_DENSE_V4_CODE, rows, cols) || record[0] != MJ_DENSE_V4_CODE) return -1;
+	mj_rec_bind(W, record, rows, cols, 16, 16, NULL);
+	W->tab = mj_dense_v4_table;
+	return W->ws > 0 && isfinite(W->ws) ? 0 : -1;
+}
+
+// Decode one 16-row group when both rotations are blocks of 16.
+static inline void mj_dense_v4_rows16(const mj_mat *W, int group, float *out)
+{
+	const int n = W->n, cb = n/16, rb = W->m/16;
+	float tile[256];
+	for (int c = 0; c < cb; ++c) {
+		const int words = mj_words(W->code);
+		mj_tile(tile, W->tr+((size_t)group*cb+c)*words*2, W->code, W->tab);
+		float scale = W->ws*cats_half_to_float(mj_ld16(W->gamma+2*mj_wave(group,c,rb,cb)));
+		for (int i = 0; i < 16; ++i) {
+			float row[16];
+			for (int j = 0; j < 16; ++j) row[j] = tile[j*16+i];
+			mj_fwht(row, 16);
+			for (int j = 0; j < 16; ++j)
+				tile[j*16+i] = row[j]*mj_sign(W->su,c*16+j);
+		}
+		for (int j = 0; j < 16; ++j) {
+			mj_fwht(tile+j*16, 16);
+			for (int i = 0; i < 16; ++i)
+				out[(size_t)i*n+c*16+j] = tile[j*16+i]*(scale/16)*mj_sign(W->sv,group*16+i);
+		}
+	}
+}
+
 // the three matrices of expert e
 static inline void mj_expert_bind(mj_mat W[3], const uint8_t *xe, const mj_xhdr *h, const mj_xent *x, int e, int H, int I, const mj_book *bk)
 {
